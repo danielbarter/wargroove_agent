@@ -1,0 +1,24 @@
+{
+  "agents": [
+    {
+      "id": "vanguard",
+      "name": "Vanguard",
+      "created_at": "2026-12-22T23:29:19+00:00",
+      "source_commit": "a48d54685c974987a8172027a31df53c9037c891",
+      "game_build": "19410034",
+      "files": {
+        "controller.lua": "3479f0f46ce889b9fb4fcb5c3008a6e669c695399e95b7e63fc0264cdc8f5c9e",
+        "game_rules.lua": "712829611651ab80804102641dd50799be64e1dd6eefe2e1a643e2eee64aa035",
+        "pathfinding.lua": "c0c97f9c993eb488c9f43612316f6b86f55bcbe8863803ccd440e99fcbfe6ff9"
+      }
+    }
+  ],
+  "game_build": "19410034",
+  "source_commit": "a48d54685c974987a8172027a31df53c9037c891",
+  "packed_sha256": {
+    "mod.dat": "53b9999b3957522e12cc9be04903438a6adb3bf1e95b434c4daa8b95664e6489",
+    "modAssets.dat": "01c009039fe47362d4c412de8410ea5f98648de4bdd1e94982bc8605e71e1a69"
+  },
+  "installer_sha256": "d6e4cfee18170897d8cfdc0ef1806ba4d7bba7f9b4489677b40f19141ba540de",
+  "created_at": "2026-12-22T23:34:56+00:00"
+}

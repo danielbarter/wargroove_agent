@@ -8,26 +8,19 @@ proton=${WARGROOVE_PROTON:-"$steam_root/steamapps/common/Proton - Experimental/p
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/wargroove-agent
 prefix="$cache/packer-compatdata"
 mkdir -p "$cache"
+if [[ "${1:-}" == --help ]]; then
+    printf 'Usage: %s [agent-name ...]\nSelect the named saved agents to include, or omit names to include all.\n' "$0"
+    exit 0
+fi
+if [[ "${1:-}" == --all ]]; then shift; fi
+# The shared packer prefix should have one active build at a time.
+exec 9> "$cache/packer.lock"
+flock 9
 staging=$(mktemp -d "$cache/stage.XXXXXX")
 output="$prefix/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mods/strong_ai"
 log="$prefix/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mod_packer_mod.txt"
-install_dir=${WARGROOVE_MODS_DIR:-"$steam_root/steamapps/compatdata/1346020/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mods"}
 
-cp -a "$repo/strong_ai" "$staging/strong_ai"
-cp "$game_root/modpacker_bin/template_mod/asset_manifest.yaml" "$staging/strong_ai/asset_manifest.yaml"
-
-# PyYAML is already present in the Nix store on this machine. A normal
-# Python environment with PyYAML installed works equally well.
-if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-    for candidate in /nix/store/*-python3.*-pyyaml-*/lib/python*/site-packages; do
-        if [[ -d "$candidate/yaml" ]]; then
-            export PYTHONPATH="$candidate${PYTHONPATH:+:$PYTHONPATH}"
-            break
-        fi
-    done
-fi
-python3 "$repo/tools/generate_game_rules.py" "$game_root/modpacker_bin/original_assets/config/gameplay" \
-    "$staging/strong_ai/assets_src/lua/strong_ai/game_rules.lua"
+python3 "$repo/tools/agents.py" stage "$staging/strong_ai" "$@"
 
 mkdir -p "$prefix"
 cat > "$staging/run_packer.sh" <<'RUNNER'
@@ -38,27 +31,51 @@ export STEAM_COMPAT_CLIENT_INSTALL_PATH="$2"
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES='mscoree,mshtml='
 cd "$3/modpacker_bin"
-exec "$4" run "$PWD/wargroove-mod-packer.exe" "Z:$5/strong_ai"
+"$4" run "$PWD/wargroove-mod-packer.exe" "Z:$5/strong_ai" &
+proton_pid=$!
+while kill -0 "$proton_pid" 2>/dev/null; do
+    if [[ -f "$5/stop-packer" ]]; then
+        # Stop the dedicated packer wineserver from the same Steam runtime
+        # namespace in which it was started.
+        wineserver="$(dirname "$4")/files/bin/wineserver"
+        if [[ -x "$wineserver" ]]; then
+            WINEPREFIX="$1/pfx" "$wineserver" -k 2>/dev/null || true
+        fi
+        kill "$proton_pid" 2>/dev/null || true
+        wait "$proton_pid" 2>/dev/null || true
+        exit 0
+    fi
+    sleep 0.25
+done
+wait "$proton_pid"
 RUNNER
 chmod +x "$staging/run_packer.sh"
 
-# The packer is a GUI program that may stay open after copying its output.
-# Wait for this invocation's fresh output to match the staged archive.
-touch "$staging/started"
-steam-run "$staging/run_packer.sh" "$prefix" "$steam_root" "$game_root" "$proton" "$staging" > "$staging/packer.log" 2>&1 &
+# The GUI packer may stay open after copying its output. Wait until its
+# installed files match the fresh staged files, then publish that exact build.
+steam-run "$staging/run_packer.sh" "$prefix" "$steam_root" "$game_root" "$proton" "$staging" 9>&- > "$staging/packer.log" 2>&1 &
 packer_pid=$!
-trap 'kill "$packer_pid" 2>/dev/null || true' EXIT
+cleanup_packer() {
+    touch "$staging/stop-packer"
+    for ((attempt=0; attempt<20; attempt++)); do
+        if ! kill -0 "$packer_pid" 2>/dev/null; then
+            wait "$packer_pid" 2>/dev/null || true
+            return
+        fi
+        sleep 0.25
+    done
+    kill "$packer_pid" 2>/dev/null || true
+}
+trap cleanup_packer EXIT
 packed=false
 for ((attempt=0; attempt<120; attempt++)); do
-    if [[ -s "$output/mod.dat" && -s "$output/modAssets.dat" && "$output/modAssets.dat" -nt "$staging/started" ]] \
+    if [[ -s "$staging/strong_ai/assets/mod.dat" && -s "$staging/strong_ai/assets/modAssets.dat" ]] \
         && cmp -s "$staging/strong_ai/assets/mod.dat" "$output/mod.dat" \
         && cmp -s "$staging/strong_ai/assets/modAssets.dat" "$output/modAssets.dat"; then
         packed=true
         break
     fi
-    if ! kill -0 "$packer_pid" 2>/dev/null; then
-        break
-    fi
+    if ! kill -0 "$packer_pid" 2>/dev/null; then break; fi
     sleep 1
 done
 if [[ "$packed" != true ]]; then
@@ -66,11 +83,5 @@ if [[ "$packed" != true ]]; then
     if [[ -f "$log" ]]; then tail -40 "$log" >&2; fi
     exit 1
 fi
-mkdir -p "$install_dir"
-new_dir=$(mktemp -d "$install_dir/.strong_ai.XXXXXX")
-cp "$output/mod.dat" "$output/modAssets.dat" "$new_dir/"
-mkdir -p "$install_dir/strong_ai"
-mv "$new_dir/mod.dat" "$new_dir/modAssets.dat" "$install_dir/strong_ai/"
-rmdir "$new_dir"
-# Keep the build log in the staging directory for diagnosis.
-printf 'Installed Strong AI in %s/strong_ai\n' "$install_dir"
+python3 "$repo/tools/agents.py" publish "$staging" "$staging/strong_ai/assets"
+bash "${WARGROOVE_RELEASES_DIR:-$repo/releases}/latest.sh"

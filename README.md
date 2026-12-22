@@ -1,36 +1,53 @@
 # Strong AI for Wargroove 2
 
-A local multiplayer mod that adds a tactical agent to the game's computer-controlled players. The agent uses the regular game rules, gold, units, movement and combat. It queries enemy units only when the AI player's visibility permits it. The native AI handles the remaining orders, including specialized abilities and most recruitment.
+A fair local multiplayer opponent mod. Each named agent is frozen as a historical strategy, and a packed roster can contain any selection of them. All agents use the game's regular units, gold, movement, combat and visibility rules.
 
-## Play against the agent
+## Build and play
 
-The packed mod is installed in the Wargroove 2 Steam compatibility prefix on this machine. Start the game normally through Steam.
+List the saved agents.
 
-1. Choose **Multiplayer → Local**, then select a map.
-2. In **Match Settings**, open **Mods**, select **Strong AI**, and toggle it on (green).
-3. Choose your commander and select **Human** in the Control dropdown.
-4. For the opponent, select **AI** in the Control dropdown. Start the match.
+```sh
+tools/agents.py list
+```
 
-All computer-controlled players in the enabled match use the new planner. Normal game settings, including fog of war and income, apply. The mod is intended for local multiplayer matches.
+Build a roster containing Vanguard (the first working tactical agent), then install it on this machine for integration testing.
 
-## Agent behavior
+```sh
+tools/build_mod.sh vanguard
+```
 
-- A bounded Dijkstra search identifies possible movement destinations from the game's terrain and class movement rules. The native action executor checks and executes the selected orders.
-- The game's Lua combat solver predicts attacks and counterattacks. The planner values unit losses, remaining health, immediate kills and complementary attacks on the same target.
-- The planner estimates reply damage from visible opponent units and penalizes exposing commanders and other valuable troops.
-- The opening prioritizes capturing income-producing properties and recruiting infantry when additional capturers are needed.
-- The planner refreshes the board after every submitted order. It delegates other actions to the regular AI, including most recruitment and grooves.
+Pass multiple saved names, in the desired menu order, to include multiple agents. Running `tools/build_mod.sh` without names includes every archived agent. The stock Built-in AI is always a runtime option, which also makes it possible to compare a custom agent with the game's original opponent.
 
-This is a first playable tactical agent. Its play strength has not been established through competitive testing against a human or a large set of maps. The planner uses heuristic threat estimates and paired attack lookahead. Complete turn-level search, long-range strategy, and specialized abilities can be improved in future versions.
+The build command produces **`releases/latest.sh`**, a complete standalone installer, as well as a content-identified historical release directory that records the build date. It also installs the roster locally using the same installer.
 
-## Build and install updates
+### Steam Deck
 
-From the repository root, run `tools/build_mod.sh`. The script stages the source, derives terrain movement costs and unit class metadata from the installed game's YAML, packs the mod with the shipped mod packer under an isolated Proton prefix, then installs the packed files in the Steam game's mod directory. It requires Python with PyYAML and uses the available Nix store dependency on this machine if needed.
+1. Transfer `releases/latest.sh` to the Deck and switch to Desktop Mode.
+2. With Wargroove 2 closed, open Konsole in the folder containing the file and run `bash latest.sh`.
+3. Start Wargroove 2, choose **Multiplayer → Local**, select a map, then open **Mods** on the Match Settings screen. Toggle **Strong AI** on.
+4. Select **Human** for your player and **AI** for each computer-controlled player. At match start, the game offers a selection dialog for each AI slot. Choose a named agent or Built-in AI.
 
-The `WARGROOVE_MODS_DIR` environment variable can select a separate installation destination for testing. The core code is under `strong_ai/assets_src/lua/strong_ai/`, with the turn hook in `strong_ai/assets_src/lua/initialized/strong_ai_init.lua`.
+The installer detects Steam's Proton prefix, including a game library on an SD card. Launch the game at least once on the Deck before installing. A different roster replaces the active Strong AI mod and keeps its previous packed files in `strong_ai-backups`, beside the game's mods directory. The runtime selections are saved with the match, so reloading the same roster restores them. Wargroove saves require the exact mod version used in that match. If you update during an unfinished match, reinstall its historical roster to resume it.
 
-## Verification
+## Develop and preserve agents
 
-The installed version was tested in an isolated Wargroove 2 local multiplayer session on Brightfall Plains. The game loaded the mod, invoked the start-of-turn hook, executed capture, recruit, wait/move and attack orders across five AI turns, and handed control back to the human player. No combat statistics or player funds were modified directly by the mod. The game deducted normal recruitment costs. The test verified the action lifecycle and normal combat execution. It did not measure competitive win rate.
+The working implementation is in `strong_ai/assets_src/lua/strong_ai/`. When a new version is ready, save it under a new name.
 
-See [WARGROOVE_LUA_MODDING.md](WARGROOVE_LUA_MODDING.md) for the reverse-engineered Lua interface reference.
+```sh
+tools/agents.py save "New Agent Name"
+tools/build_mod.sh vanguard "New Agent Name"
+```
+
+Each `agents/<name>/` directory includes its exact controller/helper modules, the terrain and unit metadata generated from the installed game, and `agent.json` containing the source commit, game build, date and per-file SHA-256 checksums. Saved names cannot be overwritten by the save command. The build namespaces every selected agent's Lua modules so each has its own historical implementation and rules.
+
+Every packed roster is retained under `releases/` with its standalone installer, source archive, and release manifest. `releases/latest.sh` is a normal file containing the most recent installer and can be copied by itself. To reinstall a historical roster, run its own `install.sh`.
+
+The packer uses the shipped Windows executable through Proton in an isolated prefix. Python and PyYAML are required when saving a new agent, and the save tool finds the installed Nix store dependency on this machine if necessary. For alternate local integration targets, set `WARGROOVE_MODS_DIR` before building or running an installer. On a standard Steam Deck, no Python, packer or repository checkout is required to install the built artifact.
+
+## Vanguard
+
+The first playable tactical agent prioritizes capturing income-producing properties and recruiting infantry, enumerates movement destinations with bounded Dijkstra search, scores attacks and counterattacks with the game's combat solver, looks for complementary attacks, and penalizes exposure of valuable troops. The native AI handles specialized abilities and most recruitment.
+
+Vanguard completed five turns and 16 agent orders, including capture, recruitment, movement and combat, in an isolated local match on Brightfall Plains. The roster build was also tested with Vanguard in Player 1 and Built-in AI in Player 2, including closing and resuming the match with both selections preserved. The standalone installer was tested against a temporary secondary Steam library. Installation on a physical Steam Deck and competitive win rate have yet to be tested.
+
+See [WARGROOVE_LUA_MODDING.md](WARGROOVE_LUA_MODDING.md) for the Lua interface reference.
