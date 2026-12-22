@@ -3,8 +3,8 @@ local Combat = require "wargroove/combat"
 local Attack = require "verbs/attack"
 local Capture = require "verbs/capture"
 local Recruit = require "verbs/recruit"
-local Paths = require "strong_ai/pathfinding"
-local Rules = require "strong_ai/game_rules"
+local Paths = require "schnitty_ai/pathfinding"
+local Rules = require "schnitty_ai/game_rules"
 local Controller = {}
 
 local function classRules(unit)
@@ -354,7 +354,7 @@ function Controller.playTurn(player)
         tried[action.key] = true
         local unit = action.unit
         local targets = action.targetPos and {action.targetPos} or (action.target and {action.target.pos} or {})
-        print(string.format("[Strong AI] %s unit=%d to=%d,%d score=%.1f", action.verb, unit.id, action.pos.x, action.pos.y, action.score))
+        print(string.format("[schnitty_ai] %s unit=%d to=%d,%d score=%.1f", action.verb, unit.id, action.pos.x, action.pos.y, action.score))
         Wargroove.unitAction({unit.id}, {action.pos}, targets, action.verb, true, false, false, action.param)
         Wargroove.waitFrame()
         Wargroove.doLuaDeathCheck(unit.id)
@@ -365,12 +365,12 @@ function Controller.playTurn(player)
         Wargroove.clearCaches()
         local updated = Wargroove.getUnitById(unit.id)
         if updated then
-            print(string.format("[Strong AI] result unit=%d at=%d,%d spent=%s", updated.id,
+            print(string.format("[schnitty_ai] result unit=%d at=%d,%d spent=%s", updated.id,
                 updated.pos.x, updated.pos.y, tostring(updated.hadTurn)))
         end
         count = count + 1
     end
-    print("[Strong AI] tactical requests=" .. count)
+    print("[schnitty_ai] tactical requests=" .. count)
 end
 
 return Controller

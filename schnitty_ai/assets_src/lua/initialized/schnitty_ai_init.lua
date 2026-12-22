@@ -1,8 +1,8 @@
 local Wargroove = require "wargroove/wargroove"
 local Events = require "wargroove/events"
-local Roster = require "strong_ai/roster"
+local Roster = require "schnitty_ai/roster"
 
-local StrongAI = {}
+local SchnittyAI = {}
 local installed = false
 local lastTurn = nil
 local running = false
@@ -39,12 +39,12 @@ local function choosePlayers()
     for player = 0, math.min(maxPlayers, Wargroove.getNumPlayers(true)) - 1 do
         if not Wargroove.isHuman(player) then
             local index = choiceIndex(player)
-            print("[Strong AI] Player " .. (player + 1) .. " selected " .. Roster[index].name)
+            print("[schnitty_ai] Player " .. (player + 1) .. " selected " .. Roster[index].name)
         end
     end
 end
 
-function StrongAI.init()
+function SchnittyAI.init()
     if installed then
         return
     end
@@ -107,17 +107,17 @@ function StrongAI.init()
         local index = choiceIndex(player)
         local agent = Roster[index]
         if agent.controller then
-            print("[Strong AI] " .. agent.name .. " planning " .. turn)
+            print("[schnitty_ai] " .. agent.name .. " planning " .. turn)
             local ok, err = pcall(agent.controller.playTurn, player)
             if not ok then
-                print("[Strong AI] delegated remaining actions after error: " .. tostring(err))
+                print("[schnitty_ai] delegated remaining actions after error: " .. tostring(err))
             end
         else
-            print("[Strong AI] " .. agent.name .. " playing " .. turn)
+            print("[schnitty_ai] " .. agent.name .. " playing " .. turn)
         end
         running = false
     end
-    print("[Strong AI] installed roster of " .. #Roster .. " choices")
+    print("[schnitty_ai] installed roster of " .. #Roster .. " choices")
 end
 
-return StrongAI
+return SchnittyAI

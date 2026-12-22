@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Standalone Strong AI roster installer. Run on a machine with Wargroove 2
+# Standalone schnitty_ai roster installer. Run on a machine with Wargroove 2
 # installed via Steam, including in Steam Deck Desktop Mode.
 roster=@ROSTER@
 
@@ -41,7 +41,7 @@ find_mod_directory() {
 
 mods=$(find_mod_directory)
 mkdir -p "$mods"
-staging=$(mktemp -d "$mods/.strong_ai-install.XXXXXX")
+staging=$(mktemp -d "$mods/.schnitty_ai-install.XXXXXX")
 cleanup() {
     for file in "$staging/new/mod.dat" "$staging/new/modAssets.dat"; do
         if [[ -f "$file" ]]; then unlink "$file"; fi
@@ -59,21 +59,38 @@ base64 -d > "$staging/new/modAssets.dat" <<'ASSETS_DATA'
 ASSETS_DATA
 (cd "$staging/new" && printf '%s  %s\n' '@MANIFEST_SHA@' mod.dat '@ASSETS_SHA@' modAssets.dat | sha256sum --check --status)
 
-target="$mods/strong_ai"
+target="$mods/schnitty_ai"
+backup_install() {
+    local old_path=$1
+    local previous
+    mkdir -p "$mods/../schnitty_ai-backups"
+    previous=$(mktemp -d "$mods/../schnitty_ai-backups/previous.XXXXXX")
+    mv "$old_path" "$previous/${old_path##*/}"
+    printf '%s/%s\n' "$previous" "${old_path##*/}"
+}
+
+archive_legacy_install() {
+    if [[ -e "$mods/strong_ai" ]]; then
+        local previous
+        previous=$(backup_install "$mods/strong_ai")
+        printf 'Archived previous strong_ai installation in %s\n' "$previous"
+    fi
+}
+
 if cmp -s "$staging/new/mod.dat" "$target/mod.dat" && cmp -s "$staging/new/modAssets.dat" "$target/modAssets.dat"; then
-    printf 'Strong AI (%s) is already installed.\n' "$roster"
+    archive_legacy_install
+    printf 'schnitty_ai (%s) is already installed.\n' "$roster"
     exit 0
 fi
 previous=''
 if [[ -e "$target" ]]; then
     # Keep the previously installed roster outside the active mods directory.
-    mkdir -p "$mods/../strong_ai-backups"
-    previous=$(mktemp -d "$mods/../strong_ai-backups/previous.XXXXXX")
-    mv "$target" "$previous/strong_ai"
+    previous=$(backup_install "$target")
 fi
 if ! mv "$staging/new" "$target"; then
-    if [[ -n "$previous" ]]; then mv "$previous/strong_ai" "$target"; fi
+    if [[ -n "$previous" ]]; then mv "$previous" "$target"; fi
     exit 1
 fi
-printf 'Installed Strong AI (%s) in %s\n' "$roster" "$target"
-printf 'In Multiplayer → Local → Match Settings → Mods, enable Strong AI. Choose the agents at match start.\n'
+archive_legacy_install
+printf 'Installed schnitty_ai (%s) in %s\n' "$roster" "$target"
+printf 'In Multiplayer → Local → Match Settings → Mods, enable schnitty_ai. Choose the agents at match start.\n'

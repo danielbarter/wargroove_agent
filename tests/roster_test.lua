@@ -34,8 +34,8 @@ local function agent(name)
 end
 package.loaded['wargroove/wargroove'] = Wargroove
 package.loaded['wargroove/events'] = Events
-package.loaded['strong_ai/roster'] = {agent('Vanguard'), agent('Second'), {id='builtin',name='Built-in AI'}}
-local init = assert(loadfile('strong_ai/assets_src/lua/initialized/strong_ai_init.lua'))()
+package.loaded['schnitty_ai/roster'] = {agent('Vanguard'), agent('Second'), {id='builtin',name='Built-in AI'}}
+local init = assert(loadfile('schnitty_ai/assets_src/lua/initialized/schnitty_ai_init.lua'))()
 init.init()
 Events.startSession(saved)
 Events.doCheckEvents('startOfMatch')

@@ -18,7 +18,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 AGENTS = Path(os.environ.get('WARGROOVE_AGENTS_DIR', REPO / 'agents'))
 RELEASES = Path(os.environ.get('WARGROOVE_RELEASES_DIR', REPO / 'releases'))
-MOD = REPO / 'strong_ai'
+MOD = REPO / 'schnitty_ai'
 
 
 def steam_game():
@@ -95,7 +95,7 @@ def save(name):
     with tempfile.TemporaryDirectory(prefix='.agent-', dir=AGENTS) as temporary:
         snapshot = Path(temporary) / key
         modules = snapshot / 'modules'
-        shutil.copytree(MOD / 'assets_src/lua/strong_ai', modules,
+        shutil.copytree(MOD / 'assets_src/lua/schnitty_ai', modules,
                         ignore=shutil.ignore_patterns('roster.lua', '__pycache__'))
         generate(game / 'modpacker_bin/original_assets/config/gameplay', modules / 'game_rules.lua')
         if not (modules / 'controller.lua').is_file():
@@ -126,26 +126,26 @@ def stage(destination, names):
     registry = ['-- Generated from the selected frozen agent snapshots.', 'return {']
     for meta, modules in selected:
         key = meta['id']
-        target = lua / 'strong_ai/agents' / key
+        target = lua / 'schnitty_ai/agents' / key
         shutil.copytree(modules, target)
         # Each archived controller retains its original code. Namespace its
         # mod-local imports in the packed roster so agents use their own modules.
         for file in target.rglob('*.lua'):
             source = file.read_text()
-            source = re.sub(r'(\brequire\s*\(?\s*["\'])strong_ai/',
-                            rf'\g<1>strong_ai/agents/{key}/', source)
+            source = re.sub(r'(\brequire\s*\(?\s*["\'])(?:strong_ai|schnitty_ai)/',
+                            rf'\g<1>schnitty_ai/agents/{key}/', source)
             file.write_text(source)
         registry.append(f'    {{id={json.dumps(key)}, name={json.dumps(meta["name"])}, '
-                        f'controller=require "strong_ai/agents/{key}/controller"}},')
+                        f'controller=require "schnitty_ai/agents/{key}/controller"}},')
     registry.append('    {id="builtin", name="Built-in AI"},')
     registry.append('}')
-    (lua / 'strong_ai/roster.lua').write_text('\n'.join(registry) + '\n')
+    (lua / 'schnitty_ai/roster.lua').write_text('\n'.join(registry) + '\n')
     agent_names = ', '.join(meta['name'] for meta, _ in selected)
     description = f'Choose an agent for each AI player at match start. Included agents: {agent_names}, Built-in AI.'
-    (destination / 'manifest.yaml').write_text('id: strong_ai\nname: "Strong AI"\nauthor: "Local"\n'
+    (destination / 'manifest.yaml').write_text('id: schnitty_ai\nname: "schnitty_ai"\nauthor: "Local"\n'
                                                f'description: {json.dumps(description)}\n')
     shutil.copyfile(game / 'modpacker_bin/template_mod/asset_manifest.yaml', destination / 'asset_manifest.yaml')
-    write_json(destination.parent / 'roster.json', {'agents': [meta for meta, _ in selected], 'game_build': game_build(game),
+    write_json(destination.parent / 'roster.json', {'mod_id': 'schnitty_ai', 'mod_name': 'schnitty_ai', 'agents': [meta for meta, _ in selected], 'game_build': game_build(game),
                                                       'source_commit': git_revision()})
     with tarfile.open(destination.parent / 'source.tar.gz', 'w:gz') as archive:
         for name in ('manifest.yaml', 'asset_manifest.yaml', 'assets_src'):

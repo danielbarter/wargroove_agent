@@ -1,0 +1,26 @@
+{
+  "mod_id": "schnitty_ai",
+  "mod_name": "schnitty_ai",
+  "agents": [
+    {
+      "id": "vanguard",
+      "name": "Vanguard",
+      "created_at": "2026-12-22T23:29:19+00:00",
+      "source_commit": "a48d54685c974987a8172027a31df53c9037c891",
+      "game_build": "19410034",
+      "files": {
+        "controller.lua": "3479f0f46ce889b9fb4fcb5c3008a6e669c695399e95b7e63fc0264cdc8f5c9e",
+        "game_rules.lua": "712829611651ab80804102641dd50799be64e1dd6eefe2e1a643e2eee64aa035",
+        "pathfinding.lua": "c0c97f9c993eb488c9f43612316f6b86f55bcbe8863803ccd440e99fcbfe6ff9"
+      }
+    }
+  ],
+  "game_build": "19410034",
+  "source_commit": "8644cfa3424b5d9c973adc2d17ca8ee1af10efa3",
+  "packed_sha256": {
+    "mod.dat": "ca4219a0066620cccacb53d5dc9076e1f1aed177f4b6feff51d986b8d04ec60a",
+    "modAssets.dat": "087c7ff1e72d44b02e57e4109f033b028bfd6ca20daf91944bfb30f485cddb87"
+  },
+  "installer_sha256": "059f238a6fdfab0e2610c75d2b011c32b728af0fabf220c47fad9fa47a540aad",
+  "created_at": "2026-12-22T23:38:41+00:00"
+}

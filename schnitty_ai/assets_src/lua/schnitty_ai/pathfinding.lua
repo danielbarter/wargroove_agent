@@ -1,5 +1,5 @@
 local Wargroove = require "wargroove/wargroove"
-local ConfiguredCosts = require "strong_ai/game_rules"
+local ConfiguredCosts = require "schnitty_ai/game_rules"
 
 local Pathfinding = {}
 local directions = {{x=0,y=-1}, {x=1,y=0}, {x=0,y=1}, {x=-1,y=0}}

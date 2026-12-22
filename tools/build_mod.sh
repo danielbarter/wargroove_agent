@@ -17,10 +17,10 @@ if [[ "${1:-}" == --all ]]; then shift; fi
 exec 9> "$cache/packer.lock"
 flock 9
 staging=$(mktemp -d "$cache/stage.XXXXXX")
-output="$prefix/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mods/strong_ai"
+output="$prefix/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mods/schnitty_ai"
 log="$prefix/pfx/drive_c/users/steamuser/AppData/Roaming/Chucklefish/Wargroove2/mod_packer_mod.txt"
 
-python3 "$repo/tools/agents.py" stage "$staging/strong_ai" "$@"
+python3 "$repo/tools/agents.py" stage "$staging/schnitty_ai" "$@"
 
 mkdir -p "$prefix"
 cat > "$staging/run_packer.sh" <<'RUNNER'
@@ -31,7 +31,7 @@ export STEAM_COMPAT_CLIENT_INSTALL_PATH="$2"
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES='mscoree,mshtml='
 cd "$3/modpacker_bin"
-"$4" run "$PWD/wargroove-mod-packer.exe" "Z:$5/strong_ai" &
+"$4" run "$PWD/wargroove-mod-packer.exe" "Z:$5/schnitty_ai" &
 proton_pid=$!
 while kill -0 "$proton_pid" 2>/dev/null; do
     if [[ -f "$5/stop-packer" ]]; then
@@ -69,9 +69,9 @@ cleanup_packer() {
 trap cleanup_packer EXIT
 packed=false
 for ((attempt=0; attempt<120; attempt++)); do
-    if [[ -s "$staging/strong_ai/assets/mod.dat" && -s "$staging/strong_ai/assets/modAssets.dat" ]] \
-        && cmp -s "$staging/strong_ai/assets/mod.dat" "$output/mod.dat" \
-        && cmp -s "$staging/strong_ai/assets/modAssets.dat" "$output/modAssets.dat"; then
+    if [[ -s "$staging/schnitty_ai/assets/mod.dat" && -s "$staging/schnitty_ai/assets/modAssets.dat" ]] \
+        && cmp -s "$staging/schnitty_ai/assets/mod.dat" "$output/mod.dat" \
+        && cmp -s "$staging/schnitty_ai/assets/modAssets.dat" "$output/modAssets.dat"; then
         packed=true
         break
     fi
@@ -83,5 +83,5 @@ if [[ "$packed" != true ]]; then
     if [[ -f "$log" ]]; then tail -40 "$log" >&2; fi
     exit 1
 fi
-python3 "$repo/tools/agents.py" publish "$staging" "$staging/strong_ai/assets"
+python3 "$repo/tools/agents.py" publish "$staging" "$staging/schnitty_ai/assets"
 bash "${WARGROOVE_RELEASES_DIR:-$repo/releases}/latest.sh"

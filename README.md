@@ -1,4 +1,4 @@
-# Strong AI for Wargroove 2
+# schnitty_ai for Wargroove 2
 
 A fair local multiplayer opponent mod. Each named agent is frozen as a historical strategy, and a packed roster can contain any selection of them. All agents use the game's regular units, gold, movement, combat and visibility rules.
 
@@ -24,14 +24,14 @@ The build command produces **`releases/latest.sh`**, a complete standalone insta
 
 1. Transfer `releases/latest.sh` to the Deck and switch to Desktop Mode.
 2. With Wargroove 2 closed, open Konsole in the folder containing the file and run `bash latest.sh`.
-3. Start Wargroove 2, choose **Multiplayer → Local**, select a map, then open **Mods** on the Match Settings screen. Toggle **Strong AI** on.
+3. Start Wargroove 2, choose **Multiplayer → Local**, select a map, then open **Mods** on the Match Settings screen. Toggle **schnitty_ai** on.
 4. Select **Human** for your player and **AI** for each computer-controlled player. At match start, the game offers a selection dialog for each AI slot. Choose a named agent or Built-in AI.
 
-The installer detects Steam's Proton prefix, including a game library on an SD card. Launch the game at least once on the Deck before installing. A different roster replaces the active Strong AI mod and keeps its previous packed files in `strong_ai-backups`, beside the game's mods directory. The runtime selections are saved with the match, so reloading the same roster restores them. Wargroove saves require the exact mod version used in that match. If you update during an unfinished match, reinstall its historical roster to resume it.
+The installer detects Steam's Proton prefix, including a game library on an SD card. Launch the game at least once on the Deck before installing. A different roster replaces the active schnitty_ai mod and keeps its previous packed files in `schnitty_ai-backups`, beside the game's mods directory. The runtime selections are saved with the match, so reloading the same roster restores them. Wargroove saves require the exact mod version used in that match. If you update during an unfinished match, reinstall its historical roster to resume it.
 
 ## Develop and preserve agents
 
-The working implementation is in `strong_ai/assets_src/lua/strong_ai/`. When a new version is ready, save it under a new name.
+The working implementation is in `schnitty_ai/assets_src/lua/schnitty_ai/`. When a new version is ready, save it under a new name.
 
 ```sh
 tools/agents.py save "New Agent Name"
