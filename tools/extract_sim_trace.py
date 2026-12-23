@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Extract observation records from a trace-enabled Wargroove Lua log."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+
+def extract(log, output, snapshot, catalog_path=None):
+    records = []
+    errors = []
+    match_seed = None
+    catalog = None
+    geometry = None
+    next_id = 1
+    match_records = []
+    random_samples = []
+    for line in log.read_text(errors='replace').splitlines():
+        seed = re.search(r'Starting lua service with match seed: (-?\d+)', line)
+        if seed:
+            match_seed = int(seed.group(1))
+            geometry = None
+            next_id = 1
+            match_records = []
+            random_samples = []
+        probe_seed = re.search(r'SCHNITTY_PROBE_SEED (-?\d+)', line)
+        if probe_seed:
+            match_seed = int(probe_seed.group(1))
+        if 'SCHNITTY_TRACE_ERROR ' in line:
+            errors.append(line.partition('SCHNITTY_TRACE_ERROR ')[2])
+        if 'SCHNITTY_CATALOG_ERROR ' in line:
+            errors.append(line.partition('SCHNITTY_CATALOG_ERROR ')[2])
+        if 'SCHNITTY_CATALOG ' in line:
+            catalog = json.loads(line.partition('SCHNITTY_CATALOG ')[2])
+            if match_seed is not None and catalog.get('random'):
+                random_samples.append({'seed': match_seed, 'samples': catalog['random']})
+        if 'SCHNITTY_RNG_SAMPLE ' in line:
+            random_samples.append(json.loads(line.partition('SCHNITTY_RNG_SAMPLE ')[2]))
+        if 'SCHNITTY_GEOMETRY ' in line:
+            geometry = json.loads(line.partition('SCHNITTY_GEOMETRY ')[2])
+            for record in match_records:
+                record['state']['geometry'] = geometry
+        if 'SCHNITTY_TRACE ' in line:
+            record = json.loads(line.partition('SCHNITTY_TRACE ')[2])
+            state = record['state']
+            next_id = max(next_id, max((unit['id'] + 1 for unit in state['units']), default=1))
+            state['nextId'] = next_id
+            if match_seed is not None:
+                state['seed'] = match_seed
+            if geometry:
+                state['geometry'] = geometry
+            if not match_records:
+                record['randomSamples'] = random_samples
+            match_records.append(record)
+            records.append(record)
+    if not records:
+        raise ValueError('No trace records found in the game log. Enable the trace build before starting a match.')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open('w') as stream:
+        for record in records:
+            stream.write(json.dumps(record, separators=(',', ':')) + '\n')
+    if snapshot:
+        initial = next((record['state'] for record in records if record['event'] == 'startOfTurn'), records[0]['state'])
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        snapshot.write_text(json.dumps(initial, separators=(',', ':')) + '\n')
+    if catalog_path:
+        if catalog is None:
+            raise ValueError('No native class catalog was captured in the game log.')
+        catalog_path.parent.mkdir(parents=True, exist_ok=True)
+        catalog_path.write_text(json.dumps(catalog, separators=(',', ':')) + '\n')
+    print(f'Extracted {len(records)} observations ({sum(r["event"] == "before" for r in records)} executed-verb starts), {len(errors)} capture errors.')
+    for error in errors[:5]:
+        print(error, file=sys.stderr)
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--snapshot', type=Path)
+    parser.add_argument('--catalog', type=Path)
+    args = parser.parse_args()
+    try:
+        extract(args.log, args.output, args.snapshot, args.catalog)
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

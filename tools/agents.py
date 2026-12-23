@@ -140,6 +140,16 @@ def stage(destination, names):
     registry.append('    {id="builtin", name="Built-in AI"},')
     registry.append('}')
     (lua / 'schnitty_ai/roster.lua').write_text('\n'.join(registry) + '\n')
+    if os.environ.get('SCHNITTY_TRACE') == '1':
+        from export_simulation import collect_rules, lua as lua_literal
+        rules = collect_rules(game)
+        catalog = {key: sorted(rules[key]) for key in ('classes', 'grooves', 'terrains')}
+        catalog['build'] = rules['build']
+        (lua / 'schnitty_ai/sim_catalog.lua').write_text('return ' + lua_literal(catalog) + '\n')
+        shutil.copyfile(REPO / 'simulator/capture.lua', lua / 'initialized/simulator_trace.lua')
+        shutil.copyfile(REPO / 'simulator/json.lua', lua / 'schnitty_ai/sim_json.lua')
+        if os.environ.get('SCHNITTY_PROBE') == '1':
+            shutil.copyfile(REPO / 'simulator/probe.lua', lua / 'initialized/simulator_probe.lua')
     agent_names = ', '.join(meta['name'] for meta, _ in selected)
     description = f'Choose an agent for each AI player at match start. Included agents: {agent_names}, Built-in AI.'
     (destination / 'manifest.yaml').write_text('id: schnitty_ai\nname: "schnitty_ai"\nauthor: "Local"\n'

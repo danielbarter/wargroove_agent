@@ -51,3 +51,67 @@ The first playable tactical agent prioritizes capturing income-producing propert
 Vanguard completed five turns and 16 agent orders, including capture, recruitment, movement and combat, in an isolated local match on Brightfall Plains. The roster build was also tested with Vanguard in Player 1 and Built-in AI in Player 2, including closing and resuming the match with both selections preserved. The standalone installer was tested against a temporary secondary Steam library. Installation on a physical Steam Deck and competitive win rate have yet to be tested.
 
 See [WARGROOVE_LUA_MODDING.md](WARGROOVE_LUA_MODDING.md) for the Lua interface reference.
+
+## Headless agent development
+
+The simulator runs archived agents and the installed Lua gameplay modules in a
+standalone Lua process. It requires Lua 5.3 or 5.4 at runtime. Export the
+computational rule bundle once on the machine with Wargroove 2 installed.
+
+```sh
+tools/export_simulation.py .sim-data
+tools/simulate.sh --self-test
+tools/simulate.sh --p1 vanguard --p2 greedy --matches 10 --max-turns 40
+```
+
+Copy the repository and the generated `.sim-data` directory to the headless
+development machine, then run the same simulation command there. The rule
+bundle contains the local installation's original Lua gameplay scripts and
+computational definitions, plus a build identifier and file checksums. It is
+generated locally and excluded from version control. The remote machine needs
+no Steam installation, Proton, game executable, graphics or Python.
+
+The benchmark alternates seats with the same seed in each pair of matches.
+It prints JSONL match outcomes and a summary. Matches that reach the round
+limit are counted separately. Use `--trace FILE` to save tactical states and
+actions, `--state FILE` to start from a captured position, and `--fallback none`
+to measure an archived controller's actions by themselves. The default
+`greedy` fallback is an independently implemented policy for orders the
+archived controller leaves to the native AI in the real game.
+
+### Validate against the real game
+
+Use the opt-in tracing build on the local installation or an isolated test
+prefix. Normal roster builds contain the same selectable agents without
+simulation instrumentation.
+
+```sh
+SCHNITTY_TRACE=1 tools/build_mod.sh vanguard
+# Play a local match with the tracing roster enabled.
+tools/extract_sim_trace.py /path/to/Wargroove2/log.txt simulation-results/live.jsonl \
+  --snapshot simulation-results/initial.json --catalog simulation-results/catalog.json
+tools/simulate.sh --replay simulation-results/live.jsonl
+```
+
+The native catalog contains the game's actual class, weapon and groove query
+results. Some groove costs differ from the shipped modpacker definitions.
+To use the catalog in a fresh rule bundle, run
+
+```sh
+tools/export_simulation.py .sim-data-calibrated --catalog simulation-results/catalog.json
+tools/simulate.sh --data .sim-data-calibrated --replay simulation-results/live.jsonl
+```
+
+The replay compares each completed action against the first stable engine
+observation, plus turn transitions and native query results. It reports
+discrepancies and exits unsuccessfully on a mismatch or an incomplete trace.
+The current implementation has matched recorded movement, capture, recruitment,
+normal combat, counterattacks, regeneration, money, transport loading and
+unloading, and an initial fog-of-war and map-geometry observation from build
+19410034. Native seeded random queries also match the controlled reference
+samples. The fidelity requirement is exact tactical state transitions.
+Fog ambushes, specialized abilities, further death effects, map triggers and
+other advanced mechanics still need differential coverage.
+
+The full requirements and evidence for ongoing calibration are described in
+[simulator/README.md](simulator/README.md).
