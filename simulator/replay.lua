@@ -32,9 +32,9 @@ local function compare(expected,actual)
             differences[#differences+1]={path=path,expected=want==nil and Json.null or want,actual=got==nil and Json.null or got}
         end
     end
-    for _,name in ipairs({'width','height','terrain','terrainDefence','turn','currentPlayer','weather','rngEnabled','fog',
+    for _,name in ipairs({'width','height','terrain','terrainDefence','skyDefence','counterModifier','turn','currentPlayer','weather','rngEnabled','fog',
         'visibility','playerVisibility','unitVisibility','locations','items','gizmos','matchState','triggers','networkVersion','biome',
-        'seed','killRewardMultiplier','orderId'}) do
+        'seed','killRewardMultiplier','damageMultiplier','weatherSchedule','classModifiersIncludeItems','orderId','done','winner'}) do
         if expected[name]~=nil then diff(name,expected[name],actual[name]) end
     end
     if expected.classes then diff('classes',expected.classes,actual.classes) end
@@ -120,6 +120,7 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
             local actual=game:snapshot(true)
             -- These fields are independently evaluated by the headless adapter.
             local expected={classes=s.classes,unitClasses=s.unitClasses,weaponDamage=s.weaponDamage,terrainDefence=s.terrainDefence,
+                skyDefence=s.skyDefence,counterModifier=s.counterModifier,
                 visibility=s.visibility,playerVisibility=s.playerVisibility,unitVisibility=s.unitVisibility}
             local differences=compare(expected,actual)
             local checks=0
@@ -148,6 +149,86 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
                     end
                 end
             end
+            local directChecks=0
+            local equipment
+            for _,query in ipairs(record.nativeQueries or {}) do
+                if query.case=='itemDefinition' then
+                    directChecks=directChecks+1
+                    local available,value=pcall(function() return game.api.getItem(query.id) end)
+                    local results=compare({items=query.item and {query.item} or {}},{items=available and value and {value} or {}})
+                    for _,difference in ipairs(results) do
+                        difference.path='itemDefinition.'..query.id..'.'..difference.path
+                        differences[#differences+1]=difference
+                    end
+                    if available~=query.success then
+                        differences[#differences+1]={path='itemDefinition.'..query.id..'.available',expected=query.success,actual=available}
+                    end
+                elseif query.case=='setModifier' then
+                    directChecks=directChecks+1
+                    local available=pcall(function() game.api.setUnitModifier(query.id,'MoveRange',query.value,query.duration) end)
+                    if available~=query.success then
+                        differences[#differences+1]={path='setUnitModifier',expected=query.success,actual=available}
+                    end
+                elseif query.case=='equippedItem' and query.unitId then
+                    local id=query.unitId
+                    local meleeId=query.meleeId or id+1
+                    local rangedId=query.rangedId or id+2
+                    if query.label=='baseline' then
+                        -- The probe spawns the holder, melee opponent and
+                        -- ranged opponent consecutively before its queries.
+                        local inMatch=false
+                        for _,candidate in ipairs(records) do
+                            if candidate==record then inMatch=true
+                            elseif inMatch and candidate.event=='startOfMatch' then break
+                            elseif inMatch and candidate.event=='before' and candidate.action.unitId==id then
+                                local state=Util.copy(candidate.state)
+                                local units=indexById(state.units)
+                                assert(units[id].unitClassId=='soldier' and units[meleeId].unitClassId=='soldier'
+                                    and units[rangedId].unitClassId=='archer','Equipment probe actor layout changed')
+                                state.classModifiers=state.classModifiers or {}
+                                state.classModifiers[tostring(id)]=nil
+                                units[id].itemId=''
+                                equipment=Game.new(rules,state)
+                                break
+                            end
+                        end
+                        if not equipment then
+                            directChecks=directChecks+1
+                            differences[#differences+1]={path='equippedItem.initialState',expected=true,actual=false}
+                        end
+                    elseif equipment then
+                        if query.label=='unequipped' then equipment.api.unequipItem(id)
+                        else equipment.api.equipItem(id,query.label) end
+                    end
+                    if equipment then
+                        local holder=equipment.units[id]
+                        local melee=equipment.units[meleeId]
+                        local ranged=equipment.units[rangedId]
+                        local class=equipment:unitClass(holder)
+                        local sword=class.weaponIds[1]
+                        local enemySword=equipment:unitClass(melee).weaponIds[1]
+                        local bow=equipment:unitClass(ranged).weaponIds[1]
+                        local actual={held=holder.itemId,health=holder.health,moveRange=class.moveRange,
+                            passiveMultiplier=class.passiveMultiplier,
+                            canCounterAttack=equipment.api.getWeapon(sword,holder.unitClassId,id).canCounterAttack,
+                            damage=equipment:weaponDamage(sword,holder,melee,false),
+                            meleeDamage=equipment:weaponDamage(enemySword,melee,holder,false),
+                            rangedDamage=equipment:weaponDamage(bow,ranged,holder,false),
+                            nearRangedDamage=equipment.api.getWeaponDamage(bow,ranged.id,id,ranged.pos.x-1,ranged.pos.y),
+                            farMeleeDamage=equipment.api.getWeaponDamage(enemySword,melee.id,id,melee.pos.x+3,melee.pos.y)}
+                        for field,value in pairs(actual) do
+                            local expected=query[field]
+                            if expected~=nil then
+                                directChecks=directChecks+1
+                                if value~=expected and (type(value)~='number' or math.abs(value-expected)>=1e-6) then
+                                    differences[#differences+1]={path='equippedItem.'..query.label..'.'..field,expected=expected,actual=value}
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            outcome.directChecks=directChecks
             outcome.randomChecks=randomChecks
             outcome.geometryChecks=checks
             outcome.differences=differences
@@ -174,17 +255,22 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
             counts.weaponMismatches=counts.weaponMismatches+count
             outcome.weaponMismatches=count
             if count>0 then outcome.weaponExamples=examples end
+            local settled
             if kind=='order' then
                 local actor=assert(game.units[action.unitId])
                 action.pos=action.pos or actor.pos
-                local applied,reason=game:apply(action)
+                local observeSettled
+                if after.event=='settled' or after.event=='endOfUnitTurn' then
+                    observeSettled=function(snapshot) settled=snapshot end
+                end
+                local applied,reason=game:apply(action.requestedOrder or action,observeSettled,action.verb=='ambushed')
                 assert(applied,'Observed order was rejected: '..tostring(reason))
             elseif kind=='death' then
                 game:processDeaths()
             else
                 game:finishTurn()
             end
-            local differences=compare(expected,game:snapshot(true))
+            local differences=compare(expected,settled or game:snapshot(true))
             outcome.differences=differences
             outcome.status=#differences==0 and count==0 and 'match' or 'mismatch'
             counts.differences=counts.differences+#differences

@@ -109,13 +109,14 @@ function Rules:modifiedClass(id,modifiers)
     class.verbsToRemove={}
     for _,modifierId in ipairs(modifiers) do
         local modifier=assert((self.raw.modifiers or {})[modifierId],'Unknown unit class modifier '..modifierId)
-        for _,field in ipairs({'moveRange','sightRange','regeneration','damageMultiplier','recruitingCostMultiplier','verbCostMultiplier','reinforceMultiplier'}) do
+        for _,field in ipairs({'moveRange','sightRange','regeneration','income','damageMultiplier','passiveMultiplier',
+            'recruitingCostMultiplier','verbCostMultiplier','reinforceMultiplier','rangedDamageMultiplier'}) do
             if modifier[field] then
                 local default=(field:match('Multiplier$') and 1 or 0)
                 class[field]=(class[field] or default)+modifier[field]
             end
         end
-        for _,field in ipairs({'canAttack','critConditionId'}) do
+        for _,field in ipairs({'canAttack','critConditionId','ignoresTerrain','conquestRegenerationException'}) do
             if modifier[field]~=nil then class[field]=modifier[field] end
         end
         for _,verb in ipairs(modifier.verbsToRemove or {}) do
@@ -139,14 +140,15 @@ function Rules:modifiedWeapon(id,classId,modifiers)
         local modifier=assert((self.raw.modifiers or {})[modifierId],'Unknown unit class modifier '..modifierId)
         weapon.minRange=weapon.minRange+(modifier.rangeMin or 0)
         weapon.maxRange=weapon.maxRange+(modifier.rangeMax or 0)
-        if modifier.canMoveAndAttack~=nil then weapon.canMoveAndAttack=modifier.canMoveAndAttack end
+        for _,field in ipairs({'canMoveAndAttack','canCounterAttack','canAttackAir'}) do
+            if modifier[field]~=nil then weapon[field]=modifier[field] end
+        end
         for _,field in ipairs({'baseDamage','tagDamage'}) do
             for domain,amount in pairs(modifier[field] or {}) do
                 weapon[field][domain]=(weapon[field][domain] or 0)+amount
             end
         end
     end
-    weapon.canAttackAir=(weapon.baseDamage.air or 0)>0
     return weapon
 end
 
@@ -164,6 +166,20 @@ function Rules:groove(id)
     local native=self.catalog and self.catalog.grooves[id]
     local costs=native and Util.copy(native.grooveCost) or {raw.grooveCostTier1,raw.grooveCostTier2 or raw.grooveCostTier1*2}
     return {id=id, grooveCost=costs, maxCharge=native and native.maxCharge or costs[2],verb=Util.copy(raw.verb)}
+end
+
+function Rules:item(id)
+    local raw=(self.raw.items or {})[id]
+    if not raw then return nil end
+    if self.catalog and self.catalog.items then
+        local actual=self.catalog.items[id]
+        if not actual then return nil end
+        local item=Util.copy(raw)
+        item.cost=actual.cost
+        item.crystalCost=actual.crystalCost
+        return item
+    end
+    return raw
 end
 
 function Rules:recruits(classId)
@@ -218,7 +234,8 @@ function Rules:damage(weaponId, attackerClass, defenderClass, forceGround, attac
     for _,tag in ipairs(defender.tags) do
         if weapon.tagDamage and weapon.tagDamage[tag] then damageBonus=damageBonus+weapon.tagDamage[tag] end
     end
-    local result = math.max(0,(value or 0)+damageBonus) * math.max(0,((weapon.baseDamage or {})[domain] or 0)) * math.max(0,defender.damageMultiplier or 1)
+    local result = math.max(0,(value or 1)+damageBonus) * math.max(0,((weapon.baseDamage or {})[domain] or 0)) * math.max(0,defender.damageMultiplier or 1)
+    if weapon.maxRange>1 then result=result*math.max(0,defender.rangedDamageMultiplier or 1) end
     -- The native query exposes a single-precision damage multiplier.
     result = string.unpack('f', string.pack('f', result))
     if not modified then self.damageCache[key] = result end

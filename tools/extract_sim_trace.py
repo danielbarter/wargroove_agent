@@ -16,6 +16,9 @@ def extract(log, output, snapshot, catalog_path=None):
     next_id = 1
     match_records = []
     random_samples = []
+    native_queries = []
+    pending_ambush = None
+    weather_schedule = {}
     for line in log.read_text(errors='replace').splitlines():
         seed = re.search(r'Starting lua service with match seed: (-?\d+)', line)
         if seed:
@@ -24,6 +27,9 @@ def extract(log, output, snapshot, catalog_path=None):
             next_id = 1
             match_records = []
             random_samples = []
+            native_queries = []
+            pending_ambush = None
+            weather_schedule = {}
         probe_seed = re.search(r'SCHNITTY_PROBE_SEED (-?\d+)', line)
         if probe_seed:
             match_seed = int(probe_seed.group(1))
@@ -37,6 +43,15 @@ def extract(log, output, snapshot, catalog_path=None):
                 random_samples.append({'seed': match_seed, 'samples': catalog['random']})
         if 'SCHNITTY_RNG_SAMPLE ' in line:
             random_samples.append(json.loads(line.partition('SCHNITTY_RNG_SAMPLE ')[2]))
+        if 'SCHNITTY_PROBE_AMBUSH ' in line:
+            pending_ambush = json.loads(line.partition('SCHNITTY_PROBE_AMBUSH ')[2])
+        if 'SCHNITTY_NATIVE_QUERY ' in line:
+            query = json.loads(line.partition('SCHNITTY_NATIVE_QUERY ')[2])
+            native_queries.append(query)
+            if query.get('case') == 'setWeather' and query.get('success') and match_records:
+                turn = match_records[-1]['state']['turn'] + query['daysAhead']
+                if query['daysAhead'] > 0:
+                    weather_schedule[turn] = query['weather']
         if 'SCHNITTY_GEOMETRY ' in line:
             geometry = json.loads(line.partition('SCHNITTY_GEOMETRY ')[2])
             for record in match_records:
@@ -44,14 +59,23 @@ def extract(log, output, snapshot, catalog_path=None):
         if 'SCHNITTY_TRACE ' in line:
             record = json.loads(line.partition('SCHNITTY_TRACE ')[2])
             state = record['state']
-            next_id = max(next_id, max((unit['id'] + 1 for unit in state['units']), default=1))
+            if pending_ambush and record['event'] == 'before' and record['action']['unitId'] == pending_ambush['actor']:
+                record['action']['requestedOrder'] = {'unitId': pending_ambush['actor'], 'verb': 'wait',
+                                                       'pos': pending_ambush['target'], 'param': ''}
+                pending_ambush = None
+            next_id = max(next_id, max((unit['id'] + 1 for unit in state['units']), default=1),
+                          max((item['itemId'] + 1 for item in state.get('items', [])), default=1))
             state['nextId'] = next_id
+            if weather_schedule and 'weatherSchedule' not in state:
+                state['weatherSchedule'] = {str(turn): weather for turn, weather in weather_schedule.items()
+                                            if turn > state['turn']}
             if match_seed is not None:
                 state['seed'] = match_seed
             if geometry:
                 state['geometry'] = geometry
             if not match_records:
                 record['randomSamples'] = random_samples
+                record['nativeQueries'] = native_queries
             match_records.append(record)
             records.append(record)
     if not records:

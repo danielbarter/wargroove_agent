@@ -62,11 +62,20 @@ computational rule bundle once on the machine with Wargroove 2 installed.
 tools/export_simulation.py .sim-data
 tools/simulate.sh --self-test
 tools/simulate.sh --p1 vanguard --p2 greedy --matches 10 --max-turns 40
+tools/package_simulation.sh
 ```
 
-Copy the repository and the generated `.sim-data` directory to the headless
-development machine, then run the same simulation command there. The rule
-bundle contains the local installation's original Lua gameplay scripts and
+Copy `simulation-results/schnitty-simulator.tar.gz` to the headless development
+machine and extract it into an empty directory.
+
+```sh
+tar -xzf schnitty-simulator.tar.gz
+tools/simulate.sh --self-test
+tools/simulate.sh --p1 vanguard --p2 greedy --matches 10 --max-turns 40
+```
+
+The archive contains the simulator, archived agents and the local rule bundle.
+The bundle contains the local installation's original Lua gameplay scripts and
 computational definitions, plus a build identifier and file checksums. It is
 generated locally and excluded from version control. The remote machine needs
 no Steam installation, Proton, game executable, graphics or Python.
@@ -98,8 +107,9 @@ results. Some groove costs differ from the shipped modpacker definitions.
 To use the catalog in a fresh rule bundle, run
 
 ```sh
-tools/export_simulation.py .sim-data-calibrated --catalog simulation-results/catalog.json
-tools/simulate.sh --data .sim-data-calibrated --replay simulation-results/live.jsonl
+tools/export_simulation.py simulation-results/calibrated-data \
+  --catalog simulation-results/catalog.json --trace simulation-results/live.jsonl
+tools/simulate.sh --data simulation-results/calibrated-data --replay simulation-results/live.jsonl
 ```
 
 The replay compares each completed action against the first stable engine
@@ -107,11 +117,16 @@ observation, plus turn transitions and native query results. It reports
 discrepancies and exits unsuccessfully on a mismatch or an incomplete trace.
 The current implementation has matched recorded movement, capture, recruitment,
 normal combat, counterattacks, regeneration, money, transport loading and
-unloading, and an initial fog-of-war and map-geometry observation from build
-19410034. Native seeded random queries also match the controlled reference
-samples. The fidelity requirement is exact tactical state transitions.
-Fog ambushes, specialized abilities, further death effects, map triggers and
-other advanced mechanics still need differential coverage.
+unloading, healing and summoning groove effects, and initial and post-action
+fog-of-war and map-geometry observations from build 19410034. Native seeded
+random queries also match the controlled reference samples. Three controlled
+groove and reinforcement observations still differ in the native order
+counter. A controlled fog ambush matches its unit state updates, with
+remaining discrepancies in the order counter and fog visibility of
+test-spawned units. The fidelity requirement is exact tactical state
+transitions. Additional ambush cases, specialized abilities, further death
+effects, map triggers and other advanced mechanics still need differential
+coverage.
 
 The full requirements and evidence for ongoing calibration are described in
 [simulator/README.md](simulator/README.md).

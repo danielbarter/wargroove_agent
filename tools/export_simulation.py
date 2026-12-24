@@ -91,17 +91,22 @@ def collect_rules(root):
     verbs = {v['id']: {k: v[k] for k in ('id', 'scriptName', 'preExecute', 'targetted', 'directTarget', 'isBasicAttack', 'hasResourceCost') if k in v}
              for v in read(config / 'verbs.yaml')['verbs']}
     charge = {g['id']: g.get('chargeBy', {}) for g in read(config / 'groove_charge_configs.yaml')['groove_charge_configs']}
-    modifiers = {}
+    modifiers, items = {}, {}
+    item_fields = ('id', 'cost', 'crystalCost', 'isConsumable', 'isLiability', 'unitClassModifierId', 'unitTypeRestriction')
     for path in [config / 'unit_class_modifiers.yaml', *sorted((config / 'items').rglob('*.yaml'))]:
-        for modifier in read(path).get('unitClassModifiers', []):
+        data = read(path)
+        for modifier in data.get('unitClassModifiers', []):
             modifiers[modifier['id']] = modifier
+        for item in data.get('items', []):
+            items[item['id']] = {key: item[key] for key in item_fields if key in item}
     with (original / 'matrix/damage_matrix.csv').open(newline='') as stream:
         reader = csv.reader(stream)
         columns = next(reader)[1:]
         damage = {row[0]: {key: float(val) for key, val in zip(columns, row[1:]) if key and val.strip()}
                   for row in reader if row and row[0].strip()}
     return {'build': game_build(root), 'classes': classes, 'weapons': weapons, 'terrains': terrains,
-            'grooves': grooves, 'verbs': verbs, 'charge': charge, 'damage': damage, 'modifiers': modifiers}
+            'grooves': grooves, 'verbs': verbs, 'charge': charge, 'damage': damage, 'modifiers': modifiers,
+            'items': items}
 
 
 def calibrate_modifiers(rules, trace_paths):
@@ -185,6 +190,8 @@ def export(root, output, catalog_path=None, trace_paths=()):
         if set(catalog['classes']) != set(rules['classes']) or set(catalog['grooves']) != set(rules['grooves']):
             raise ValueError('Native metadata does not cover the exported classes and grooves.')
         metadata = {key: catalog[key] for key in ('build', 'classes', 'grooves', 'terrains')}
+        if 'items' in catalog:
+            metadata['items'] = catalog['items']
     calibration = calibrate_modifiers(rules, trace_paths)
     if output.exists() and any(output.iterdir()):
         raise ValueError(f'{output} is not empty. Choose a fresh directory for this rule bundle.')
@@ -203,7 +210,7 @@ def export(root, output, catalog_path=None, trace_paths=()):
         'modifier_calibration': calibration,
         'reference_traces': {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in trace_paths}}, indent=2) + '\n')
     print(f'Exported rules for {len(rules["classes"])} classes, {len(rules["weapons"])} weapons, '
-          f'{len(rules["terrains"])} terrain types and {len(rules["verbs"])} verbs to {output}')
+          f'{len(rules["terrains"])} terrain types, {len(rules["verbs"])} verbs and {len(rules["items"])} items to {output}')
 
 
 if __name__ == '__main__':

@@ -12,6 +12,28 @@ local installed=false
 local lastReported=nil
 local catalogEmitted=false
 local classModifiers={}
+local heldItems={}
+local weatherSchedule={}
+local matchResultPending=false
+
+local function observeModifier(id,modifier,remove)
+    if not modifier then return end
+    local key=tostring(id)
+    local list=classModifiers[key] or {}
+    if remove then
+        for i=#list,1,-1 do
+            if list[i]==modifier then table.remove(list,i); break end
+        end
+    else
+        list[#list+1]=modifier
+    end
+    classModifiers[key]=#list>0 and list or nil
+end
+
+local function observeItem(id,item,remove)
+    observeModifier(id,(Catalog.itemModifiers or {})[item],remove)
+    heldItems[tostring(id)]=remove and '' or item
+end
 
 local function clean(value,visited)
     local kind=type(value)
@@ -33,16 +55,27 @@ end
 
 local function snapshot()
     local size=Wargroove.getMapSize()
-    local state={gameBuild=Catalog.build,width=size.x,height=size.y,terrain={},terrainDefence={},units={},players={},classes={},unitClasses={},classModifiers={},weaponDamage={},visibility={},playerVisibility={},unitVisibility={},locations={},
+    local state={gameBuild=Catalog.build,width=size.x,height=size.y,terrain={},terrainDefence={},skyDefence={},counterModifier={},units={},players={},classes={},unitClasses={},classModifiers={},weaponDamage={},visibility={},playerVisibility={},unitVisibility={},locations={},
         turn=Wargroove.getTurnNumber(),currentPlayer=Wargroove.getCurrentPlayerId(),weather=Wargroove.getCurrentWeather(),
         networkVersion=Wargroove.getNetworkVersion(),biome=Wargroove.getBiome(),rngEnabled=Wargroove.isRNGEnabled(),fog=false,
-        orderId=Wargroove.getOrderId(),killRewardMultiplier=Wargroove.getKillRewardMultiplier()}
+        orderId=Wargroove.getOrderId(),killRewardMultiplier=Wargroove.getKillRewardMultiplier(),
+        damageMultiplier=Wargroove.getDamageMultiplier(),done=false}
     for player=0,Wargroove.getNumPlayers(true)-1 do
+        local victorious=Wargroove.isPlayerVictorious(player)
         state.players[#state.players+1]={id=player,team=Wargroove.getPlayerTeam(player),money=Wargroove.getMoney(player),
-            childOf=Wargroove.getPlayerChildOf(player),human=Wargroove.isHuman(player),victorious=Wargroove.isPlayerVictorious(player)}
+            childOf=Wargroove.getPlayerChildOf(player),human=Wargroove.isHuman(player),victorious=victorious,
+            opponents=Wargroove.getNumberOfOpponents(player)}
+        if victorious then
+            state.done=true
+            if state.winner==nil then state.winner=player end
+        end
         state.visibility[tostring(player)]={}
         state.playerVisibility[tostring(player)]={}
         state.unitVisibility[tostring(player)]={}
+    end
+    state.weatherSchedule={}
+    for turn,weather in pairs(weatherSchedule) do
+        if turn>state.turn then state.weatherSchedule[tostring(turn)]=weather end
     end
     local locationIds={}
     for y=0,size.y-1 do
@@ -50,6 +83,8 @@ local function snapshot()
             local pos={x=x,y=y}; local key=x+y*size.x+1
             state.terrain[key]=Wargroove.getTerrainNameAt(pos)
             state.terrainDefence[key]=Wargroove.getTerrainDefenceAt(pos)
+            state.skyDefence[key]=Wargroove.getSkyDefenceAt(pos)
+            state.counterModifier[key]=Wargroove.getCounterModifierAt(pos)
             for _,p in ipairs(state.players) do
                 local visible=Wargroove.canAIPlayerSeeTile(p.id,pos)
                 state.visibility[tostring(p.id)][key]=visible
@@ -64,6 +99,8 @@ local function snapshot()
     for _,id in ipairs(Wargroove.getAllUnitIds()) do
         local unit=Wargroove.getUnitById(id)
         if unit then
+            local key=tostring(id)
+            if heldItems[key]==nil then observeItem(id,unit.itemId or '',false) end
             units[#units+1]=unit
             state.units[#state.units+1]=clean(unit)
             state.classes[unit.unitClassId]=clean(Wargroove.getUnitClass(unit.unitClassId))
@@ -93,6 +130,7 @@ local function snapshot()
     state.gizmos=clean(Wargroove.getGizmosAtLocation(nil))
     state.triggers=clean(Wargroove.getMapTriggers())
     state.matchState=clean(Events.getMatchState())
+    if Catalog.itemModifiers then state.classModifiersIncludeItems=true end
     return state
 end
 
@@ -108,7 +146,7 @@ end
 
 local function emitCatalog()
     local ok, result=pcall(function()
-        local catalog={build=Catalog.build,classes={},grooves={},terrains={},recruitable={},standAt={},random={}}
+        local catalog={build=Catalog.build,classes={},grooves={},terrains={},items={},recruitable={},standAt={},random={}}
         local representatives={}
         for _,id in ipairs(Catalog.classes) do
             local class=Wargroove.getUnitClass(id)
@@ -120,6 +158,7 @@ local function emitCatalog()
         end
         for _,id in ipairs(Catalog.grooves) do catalog.grooves[id]=clean(Wargroove.getGroove(id)) end
         for _,id in ipairs(Catalog.terrains) do catalog.terrains[id]=clean(Wargroove.getTerrainByName(id)) end
+        for _,id in ipairs(Catalog.items or {}) do catalog.items[id]=clean(Wargroove.getItem(id)) end
         for player=0,Wargroove.getNumPlayers(true)-1 do
             local recruitable={}
             for _,id in ipairs(Catalog.classes) do recruitable[id]=Wargroove.canPlayerRecruit(player,id) end
@@ -158,6 +197,16 @@ end
 function Capture.init()
     if installed then return end
     installed=true
+    for _,name in ipairs({'eliminate','giveVictory'}) do
+        local original=Wargroove[name]
+        Wargroove[name]=function(player)
+            print('SCHNITTY_MATCH_RESULT '..Json.encode({operation=name,player=player,orderId=Wargroove.getOrderId()}))
+            local result=original(player)
+            matchResultPending=true
+            emit('matchResult',{operation=name,player=player})
+            return result
+        end
+    end
     -- Record which wrapped operations advance the native order counter.
     -- Most mutations leave it untouched, so emit only observed changes.
     for _,name in ipairs({'unitAction','changeMoney','setMoney','unlockAchievement','startCombat',
@@ -168,26 +217,57 @@ function Capture.init()
             local before=Wargroove.getOrderId()
             local result=table.pack(original(...))
             local after=Wargroove.getOrderId()
-            if before~=after then print('SCHNITTY_ORDER_ID '..name..' '..before..' '..after) end
+            if before~=after then
+                local duration=name=='waitTime' and (' '..tostring(select(1,...))) or ''
+                print('SCHNITTY_ORDER_ID '..name..' '..before..' '..after..duration)
+            end
             return table.unpack(result,1,result.n)
         end
     end
     local originalClear=Wargroove.clearCaches
+    local originalWeather=Wargroove.setWeather
+    Wargroove.setWeather=function(weather,daysAhead)
+        local result=originalWeather(weather,daysAhead)
+        if daysAhead and daysAhead>0 then weatherSchedule[Wargroove.getTurnNumber()+daysAhead]=weather end
+        return result
+    end
     local originalPush=Wargroove.pushUnitClassModifier
     Wargroove.pushUnitClassModifier=function(id,modifier)
         local result=originalPush(id,modifier)
-        local key=tostring(id)
-        classModifiers[key]=classModifiers[key] or {}
-        classModifiers[key][#classModifiers[key]+1]=modifier
+        observeModifier(id,modifier,false)
         return result
     end
     local originalPop=Wargroove.popUnitClassModifier
     Wargroove.popUnitClassModifier=function(id,modifier)
         local result=originalPop(id,modifier)
-        local key=tostring(id)
-        local list=classModifiers[key] or {}
-        for i=#list,1,-1 do if list[i]==modifier then table.remove(list,i); break end end
-        if #list==0 then classModifiers[key]=nil end
+        observeModifier(id,modifier,true)
+        return result
+    end
+    local originalEquip=Wargroove.equipItem
+    Wargroove.equipItem=function(unit,item)
+        local result=originalEquip(unit,item)
+        observeItem(unit.id,item,false)
+        return result
+    end
+    local originalPickup=Wargroove.pickupItem
+    Wargroove.pickupItem=function(unit,itemId)
+        local item=Wargroove.getMapItemById(itemId)
+        local result=originalPickup(unit,itemId)
+        if item and not item.isConsumable then observeItem(unit.id,item.type,false) end
+        return result
+    end
+    local originalUnequip=Wargroove.unequipItem
+    Wargroove.unequipItem=function(unit)
+        local item=heldItems[tostring(unit.id)] or unit.itemId
+        local result=originalUnequip(unit)
+        observeItem(unit.id,item,true)
+        return result
+    end
+    local originalDrop=Wargroove.dropItem
+    Wargroove.dropItem=function(unit,pos)
+        local item=heldItems[tostring(unit.id)] or unit.itemId
+        local result=originalDrop(unit,pos)
+        observeItem(unit.id,item,true)
         return result
     end
     Wargroove.clearCaches=function(...)
@@ -216,14 +296,21 @@ function Capture.init()
     end
     local originalEvents=Events.doCheckEvents
     Events.doCheckEvents=function(state)
-        if state=='startOfMatch' then lastReported=nil; catalogEmitted=false end
+        if state=='startOfMatch' then
+            lastReported=nil; catalogEmitted=false; weatherSchedule={}; classModifiers={}; heldItems={}
+        end
         if state=='startOfTurn' and not catalogEmitted then
             emitCatalog()
             catalogEmitted=true
         end
         if state=='startOfMatch' or state=='startOfTurn' or state=='endOfTurn' or state=='endOfUnitTurn' or state=='endOfMatch' then emit(state) end
         if state=='endOfUnitTurn' or state=='endOfTurn' then lastReported=nil end
-        return originalEvents(state)
+        local result=originalEvents(state)
+        if matchResultPending then
+            matchResultPending=false
+            emit('eventComplete',{state=state})
+        end
+        return result
     end
     print('SCHNITTY_TRACE_ENABLED')
 end

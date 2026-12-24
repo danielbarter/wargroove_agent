@@ -1,4 +1,5 @@
 local Util = require 'simulator.util'
+local compiledGameplay = {}
 
 -- Load the installed, unmodified gameplay scripts into a per-match environment.
 -- In-game mods receive their own module cache and resolve the same require paths.
@@ -25,10 +26,22 @@ local function create(root, api, logger)
         if not chunk then error(err, 2) end
         return chunk() or true
     end
+    local function loadGameplay(path)
+        local compiled=compiledGameplay[path]
+        if not compiled then
+            local chunk,err=loadfile(path,'t')
+            if not chunk then error(err,2) end
+            compiled=string.dump(chunk)
+            compiledGameplay[path]=compiled
+        end
+        local chunk,err=load(compiled,'@'..path,'b',environment)
+        if not chunk then error(err,2) end
+        return chunk() or true
+    end
     function environment.require(name)
         if cache[name] ~= nil then return cache[name] end
         assert(name:match('^[%w_/-]+$'), 'Invalid gameplay module: ' .. name)
-        local result = loadModule(root .. '/' .. name .. '.lua', environment)
+        local result = loadGameplay(root .. '/' .. name .. '.lua')
         cache[name] = result
         return result
     end

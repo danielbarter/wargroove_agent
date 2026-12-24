@@ -38,6 +38,29 @@ local function create(game)
         for _, id in ipairs(Util.sortedKeys(game.items)) do if Util.same(game.items[id].pos,{x=x,y=y}) then return id end end
         return -1
     end
+    api.getItem = function(id)
+        local item=rules:item(id)
+        if item then return {id=id,cost=item.cost or 0,crystalCost=item.crystalCost or 0} end
+    end
+    api.spawnItemAt = function(item,pos) game:spawnItem(item,pos) end
+    api.consumeItemAt = function(pos)
+        local id=api.getMapItemIdAt(pos.x,pos.y)
+        game.items[id]=nil
+    end
+    api.pickupItem = function(unitId,itemId)
+        local item=assert(game.items[itemId],'Unknown map item')
+        if not item.isConsumable then game:setHeldItem(unitId,item.type) end
+        game.items[itemId]=nil
+    end
+    api.equipItem = function(unitId,itemType) game:setHeldItem(unitId,itemType) end
+    api.unequipItem = function(unitId) game:setHeldItem(unitId,'') end
+    api.dropItem = function(unitId,pos)
+        local held=unit(unitId).itemId
+        if held~='' then
+            game:spawnItem(held,pos)
+            game:setHeldItem(unitId,'')
+        end
+    end
     api.getGizmoAt = function(pos) return Util.copy(game.gizmos[Util.key(pos,game.width)]) end
     api.getAllGizmos = function()
         local result={}
@@ -75,6 +98,7 @@ local function create(game)
     api.getPlayerBlessings = function() return Util.copy(game.blessings) end
     api.registerPlayerBlessing = function(id,playerId) game.blessings[#game.blessings+1]={id=id,playerId=playerId} end
     api.getCurrentWeather = function() return game.weather end
+    api.setWeather = function(weather,daysAhead) game:setWeather(weather,daysAhead) end
     api.getBiome = function() return game.biome end
     api.getNetworkVersion = function() return game.networkVersion end
     api.getNumPlayers = function() return #game.playerOrder end
@@ -89,7 +113,9 @@ local function create(game)
     api.isExecutingScript = function() return game.inAction == true end
     api.isPlayerVictorious = function(id) return game.players[id] and game.players[id].victorious == true or false end
     api.canPlayerSeeTile = function(id,pos) return game:visible(id,pos) end
-    api.canPlayerSeeUnit = function(id,unitId) local u=game.units[unitId]; return u and not u.inTransport and game:visible(id,u.pos) or false end
+    -- Native unit visibility is separate from fog tile visibility. Reference
+    -- queries return true for ordinary map units on concealed tiles.
+    api.canPlayerSeeUnit = function(id,unitId) local u=game.units[unitId]; return u~=nil and not u.inTransport end
     api.canCurrentlySeeTile = function(pos) return game:visible(game.currentPlayer,pos) end
     api.canPlayerRecruit = function(id,class) return not player(id).eliminated and rules:class(class).isRecruitable end
     api.getWeaponDamage = function(weaponId, attackerId, defenderId)
@@ -133,6 +159,49 @@ local function create(game)
     api.setMatchSeed = function(seed) game.seed=seed end
     api.isRNGEnabled = function() return game.rngEnabled end
     api.pseudoRandomFromString = function(value) return game:randomFromString(value) end
+    local function selection() return assert(game.selection,'No active verb preparation') end
+    api.selectTarget = function()
+        local s=selection()
+        s.target=s.choose('target',s.verb:getTargets(s.actor,s.endPos,s.param))
+    end
+    api.waitingForSelectedTarget = function() return false end
+    api.getSelectedTarget = function() return selection().target end
+    api.setSelectedTarget = function(pos) selection().target=pos end
+    api.clearSelectedTarget = function() selection().target=nil end
+    api.openItemPickMenu = function(_,items)
+        selection().item=selection().choose('item',items)
+    end
+    api.itemPickMenuIsOpen = function() return false end
+    api.popItemPickedClass = function() return selection().item end
+    api.openRecruitMenu = function(player,_,_,_,classes,multiplier,unbannable,_,discount)
+        local choices={}
+        for _,class in ipairs(classes) do
+            local cost=math.max(0,math.floor(rules:class(class).cost*multiplier+0.5)-(discount or 0))
+            if (api.canPlayerRecruit(player,class) or Util.contains(unbannable,class)) and cost<=api.getMoney(player) then
+                choices[#choices+1]=class
+            end
+        end
+        selection().recruit=selection().choose('recruit',choices)
+    end
+    api.recruitMenuIsOpen = function() return false end
+    api.popRecruitedUnitClass = function() return selection().recruit end
+    api.openUnloadMenu = function(usedUnits)
+        local s=selection()
+        local choices={'wait'}
+        for _,id in ipairs(s.actor.loadedUnits) do
+            if not Util.contains(usedUnits,id) and s.verb:canExecuteWithAnyTarget(s.actor,s.endPos,tostring(id)) then
+                choices[#choices+1]=id
+            end
+        end
+        s.unload=s.choose('unload',choices)
+        if type(s.unload)=='number' then s.param=tostring(s.unload) end
+    end
+    api.unloadMenuIsOpen = function() return false end
+    api.getUnloadVerb = function()
+        local choice=selection().unload
+        return choice==nil and 'cancel' or choice=='wait' and 'wait' or 'unload'
+    end
+    api.getUnloadedUnitId = function() return tonumber(selection().unload) or -1 end
     api.loadInTransport = function(transportId,unitId)
         local t,u=unit(transportId),unit(unitId)
         t.loadedUnits[#t.loadedUnits+1]=unitId; u.inTransport=true; u.transportedBy=transportId
@@ -154,8 +223,17 @@ local function create(game)
         'playBuffVisualEffectSequence','playBuffVisualEffectSequenceOnce','refreshObstacles','notifyEvent',
         'logAnalyticsAction','reportUnitRecruited','reportItemPurchased','unlockAchievement','clearDisplayTargets',
         'displayTarget','showMovementArrow','hideMovementArrow','setVisibleOverride','unsetVisibleOverride',
-        'setShadowVisible','unsetShadowVisible','screenshake','showMessage','showMapUI','setThreatMap'}
+        'setShadowVisible','unsetShadowVisible','screenshake','showMessage','showMapUI','setThreatMap',
+        'moveUnitToOverride','deleteUnitEffect','deleteUnitEffectByAnimation'}
     for _, name in ipairs(inert) do api[name]=function() end end
+    -- Animation effects have their own handles. The installed scripts commit
+    -- displacement to the actual unit position with updateUnit or post-update.
+    local nextEffectId=1
+    api.spawnUnitEffect=function()
+        local id=nextEffectId
+        nextEffectId=nextEffectId+1
+        return id
+    end
     api.isCameraTracking = function() return false end
     api.isLuaMoving = function() return false end
     return setmetatable(api,{__index=function(_,name) error('Unimplemented native gameplay API: ' .. name,2) end})

@@ -78,6 +78,29 @@ function Test.run(data)
     equal(transport.units[1].inTransport,false,'Unload clears cargo flag')
     equal(transport.units[1].startPos.x,1,'Unload resets native movement origin')
     equal(#transport.units[8].loadedUnits,0,'Unload removes cargo from transport')
+    local cargoState=fixture(false)
+    for _,index in ipairs({1,3}) do
+        cargoState.units[index].pos={x=-100,y=-100}
+        cargoState.units[index].inTransport=true
+        cargoState.units[index].transportedBy=8
+    end
+    cargoState.units[8].loadedUnits={1,3}
+    local cargo=Game.new(rules,cargoState)
+    local unloadBoth
+    for _,action in ipairs(cargo:legalActions()) do
+        if action.unitId==8 and action.verb=='unload' and Util.same(action.pos,{x=0,y=2}) then
+            local positions=cargo.Wargroove.stringToPositions(action.param)
+            if Util.same(positions[1],{x=0,y=1}) and Util.same(positions[3],{x=1,y=2}) then
+                unloadBoth=action
+                break
+            end
+        end
+    end
+    assert(unloadBoth,'Expected combined cargo placement among legal actions')
+    assert(cargo:apply(unloadBoth))
+    equal(cargo.units[1].inTransport,false,'Combined unload releases first unit')
+    equal(cargo.units[3].inTransport,false,'Combined unload releases second unit')
+    equal(#cargo.units[8].loadedUnits,0,'Combined unload clears cargo list')
     local clone=Game.new(rules,transport:snapshot())
     equal(Json.encode(clone:snapshot()),Json.encode(transport:snapshot()),'Tactical state round trip')
 
@@ -95,6 +118,134 @@ function Test.run(data)
     equal(healing.units[3].health,75,'Groove allied healing')
     equal(healing.units[1].grooveCharge,0,'Groove charge consumed')
     equal(healing.units[3].attackerId,-1,'Healing preserves native attribution')
+    local summonState=fixture(false)
+    summonState.units[1].unitClassId='commander_valder'
+    summonState.units[1].grooveCharge=rules:groove('raise_dead').grooveCost[2]
+    local summoning=Game.new(rules,summonState)
+    local summonOrder={unitId=1,verb='groove_raise_dead',pos={x=1,y=1}}
+    local beforePreparation=Json.encode(summoning:snapshot())
+    local cancelled=summoning:prepareAction(summonOrder,function() return nil end)
+    equal(cancelled,nil,'Cancelling pre-execution yields no order')
+    equal(Json.encode(summoning:snapshot()),beforePreparation,'Cancelling leaves the match state intact')
+    local targets={{x=1,y=0},{x=0,y=1}}
+    local selectionIndex=0
+    local summon,reason=summoning:prepareAction(summonOrder,function(kind,options)
+        assert(kind=='target' and #options>0)
+        selectionIndex=selectionIndex+1
+        return targets[selectionIndex]
+    end)
+    assert(summon,reason)
+    equal(summon.param,'1,0;0,1','Original pre-execution serializes both summon choices')
+    equal(Json.encode(summoning:snapshot()),beforePreparation,'Preparation leaves the match state intact')
+    assert(summoning:apply(summon))
+    equal(summoning.units[summoning:unitAt(targets[1])].unitClassId,'soldier','Prepared groove spawns first unit')
+    equal(summoning.units[summoning:unitAt(targets[2])].unitClassId,'soldier','Prepared groove spawns second unit')
+    local droneState=fixture(false)
+    droneState.units[1].unitClassId='commander_koji'
+    droneState.units[1].grooveCharge=rules:groove('drone_bombs').grooveCost[1]
+    local drones=Game.new(rules,droneState)
+    selectionIndex=0
+    local droneOrder,droneReason=drones:prepareAction({unitId=1,verb='groove_drone_bombs',pos={x=1,y=1}},function(kind,options)
+        assert(kind=='target')
+        selectionIndex=selectionIndex+1
+        if selectionIndex==2 then
+            for _,option in ipairs(options) do assert(not Util.same(option,targets[1])) end
+        end
+        return targets[selectionIndex]
+    end)
+    assert(droneOrder,droneReason)
+    equal(droneOrder.param,'1,0;0,1','Original drone pre-execution serializes both placements')
+    local generatedDrone
+    for _,action in ipairs(drones:legalActions()) do
+        if action.verb=='groove_drone_bombs' and Util.same(action.pos,{x=1,y=1}) and action.param~='' then
+            generatedDrone=action
+            break
+        end
+    end
+    assert(generatedDrone,'Expected a prepared drone groove among legal actions')
+    equal(#drones:verb('groove_drone_bombs'):parseTargets(generatedDrone.param),2,'Generated drone order contains both placements')
+    assert(drones:apply(droneOrder))
+    equal(drones.units[drones:unitAt(targets[1])].unitClassId,'drone','Prepared drone groove spawns first unit')
+    equal(drones.units[drones:unitAt(targets[2])].unitClassId,'drone','Prepared drone groove spawns second unit')
+    local recruitState=fixture(false)
+    recruitState.units[1].unitClassId='commander_nuru'
+    recruitState.units[1].grooveCharge=rules:groove('teleport_beam').grooveCost[1]
+    local recruitGroove=Game.new(rules,recruitState)
+    local recruitOrder,recruitReason=recruitGroove:prepareAction({unitId=1,verb='groove_teleport_beam',pos={x=1,y=1}},function(kind)
+        if kind=='recruit' then return 'soldier' end
+        assert(kind=='target')
+        return targets[1]
+    end)
+    assert(recruitOrder,recruitReason)
+    equal(recruitOrder.param,'soldier','Original recruit groove serializes selected class')
+    assert(recruitGroove:apply(recruitOrder))
+    equal(recruitGroove.players[0].money,400,'Prepared recruit groove consumes class cost')
+    equal(recruitGroove.units[recruitGroove:unitAt(targets[1])].unitClassId,'soldier','Prepared recruit groove spawns selected class')
+    local tornadoState=fixture(false)
+    tornadoState.units={
+        {id=1,unitClassId='commander_tenri',playerId=0,pos={x=2,y=2},grooveCharge=rules:groove('tornado').grooveCost[2]},
+        {id=2,unitClassId='soldier',playerId=1,pos={x=3,y=2}},
+        {id=3,unitClassId='soldier',playerId=1,pos={x=6,y=2}},
+        {id=4,unitClassId='soldier',playerId=0,pos={x=5,y=3}},
+        {id=5,unitClassId='commander_valder',playerId=1,pos={x=8,y=4}},
+        {id=6,unitClassId='city',playerId=-1,pos={x=4,y=2}}
+    }
+    local tornado=Game.new(rules,tornadoState)
+    local tornadoOrder,tornadoReason=tornado:prepareAction({unitId=1,verb='groove_tornado',pos={x=2,y=2},
+        targetPos={x=3,y=2}},function(kind)
+        assert(kind=='target')
+        return {x=5,y=2}
+    end)
+    assert(tornadoOrder,tornadoReason)
+    equal(tornadoOrder.param,'2;5,2','Original tornado preparation serializes unit and destination')
+    assert(tornado:apply(tornadoOrder))
+    equal(tornado.units[2].pos.x,5,'Tornado teleports selected unit')
+    equal(tornado.units[3].pos.x,7,'Tornado pushes adjacent enemy away')
+    equal(tornado.units[4].pos.y,4,'Tornado pushes adjacent friendly unit away')
+    equal(tornado.units[6].health,100,'Neutral city health is preserved during tornado')
+    equal(tornado.units[1].grooveCharge,0,'Tornado consumes groove charge')
+    local spinState=fixture(false)
+    spinState.units={
+        {id=1,unitClassId='commander_lytra',playerId=0,pos={x=4,y=2},grooveCharge=rules:groove('spin').grooveCost[1]},
+        {id=2,unitClassId='soldier',playerId=1,pos={x=4,y=1}},
+        {id=3,unitClassId='soldier',playerId=0,pos={x=4,y=3}},
+        {id=4,unitClassId='commander_valder',playerId=1,pos={x=8,y=4}}
+    }
+    local spin=Game.new(rules,spinState)
+    local spinTargets={{x=4,y=1},{x=4,y=3}}
+    selectionIndex=0
+    local spinOrder,spinReason=spin:prepareAction({unitId=1,verb='groove_spin',pos={x=4,y=2}},function(kind)
+        assert(kind=='target')
+        selectionIndex=selectionIndex+1
+        return spinTargets[selectionIndex]
+    end)
+    assert(spinOrder,spinReason)
+    assert(spin:apply(spinOrder))
+    equal(spin:unitAt(spinTargets[1]),3,'Spin rotates friendly unit into former enemy position')
+    equal(spin:unitAt(spinTargets[2]),2,'Spin rotates enemy into former friendly position')
+    equal(spin.units[3].health,100,'Spin preserves friendly health')
+    equal(spin.units[2].health<100,true,'Spin applies damage to enemy')
+    local dashState=fixture(false)
+    dashState.units={
+        {id=1,unitClassId='commander_ryota',playerId=0,pos={x=2,y=2},grooveCharge=rules:groove('dash').grooveCost[1]},
+        {id=2,unitClassId='soldier',playerId=1,pos={x=3,y=2}},
+        {id=3,unitClassId='commander_valder',playerId=1,pos={x=8,y=4}}
+    }
+    local dash=Game.new(rules,dashState)
+    local dashOrder,dashReason=dash:prepareAction({unitId=1,verb='groove_dash',pos={x=2,y=2}},function(kind)
+        assert(kind=='target')
+        return {x=5,y=2}
+    end)
+    assert(dashOrder,dashReason)
+    equal(dashOrder.param,'5,2','Dash can finish after selecting the last destination')
+    local generatedDash=false
+    for _,action in ipairs(dash:legalActions()) do
+        if action.verb=='groove_dash' and action.param~='' then generatedDash=true; break end
+    end
+    equal(generatedDash,true,'Dash order generation uses its specialized target query')
+    assert(dash:apply(dashOrder))
+    equal(dash.units[1].pos.x,5,'Dash moves actor to final selected position')
+    equal(dash.units[2].health<100,true,'Dash damages unit on its path')
     local reinforceState=fixture(false)
     reinforceState.units[3].health=45
     reinforceState.units[4].playerId=0
@@ -118,6 +269,96 @@ function Test.run(data)
     local fogGame=Game.new(rules,fogState)
     equal(fogGame:visible(0,{x=3,y=1}),false,'Nonadjacent forest conceals visibility')
     equal(fogGame:visible(1,{x=7,y=1}),true,'Own position visible')
+    local movingState=fixture(true)
+    movingState.units={movingState.units[1],movingState.units[5]}
+    local moving=Game.new(rules,movingState)
+    local originSight={x=0,y=1}
+    equal(moving:visible(0,originSight),true,'Origin tile visible before moving')
+    equal(moving.api.canPlayerSeeUnit(0,5),true,'Native unit visibility query is independent of tile fog')
+    local settled
+    assert(moving:apply({unitId=1,verb='wait',pos={x=4,y=1}},function(snapshot) settled=snapshot end))
+    equal(settled.visibility['0'][Util.key(originSight,moving.width)],true,'Moving retains origin visibility during the verb')
+    equal(moving:visible(0,originSight),false,'Origin visibility refreshes after the verb')
+    local ambushState=fixture(true)
+    ambushState.units={
+        {id=1,unitClassId='soldier',playerId=0,pos={x=2,y=2}},
+        {id=2,unitClassId='soldier',playerId=1,pos={x=4,y=2}}
+    }
+    ambushState.terrain[Util.key({x=4,y=2},ambushState.width)]='forest'
+    local ambush=Game.new(rules,ambushState)
+    equal(ambush:visible(0,{x=4,y=2}),false,'Forest opponent concealed from path planning')
+    equal(ambush:knownOccupant(0,{x=4,y=2}),nil,'Concealed opponent is not a known obstacle')
+    order(ambush,1,'wait',{x=4,y=2})
+    equal(ambush.units[1].pos.x,3,'Ambush stops movement before concealed enemy')
+    equal(ambush.units[1].pos.facing,0,'Native ambush destination resets facing')
+    equal(ambush.units[1].hadTurn,true,'Ambush consumes the acting unit turn')
+    equal(ambush.units[1].state[1].key,'ambushed','Native ambush verb sets the unit flag')
+    equal(ambush.units[1].health,100,'Ordinary ambush preserves actor health')
+    local weather=Game.new(rules,fixture(false))
+    weather.api.setWeather('rain',0)
+    weather.api.setWeather('windy',1)
+    equal(weather.weather,'rain','Zero-day weather change takes effect immediately')
+    local weatherCopy=Game.new(rules,weather:snapshot())
+    equal(weatherCopy.weatherSchedule[2],'windy','Snapshot preserves scheduled weather')
+    weather:finishTurn()
+    equal(weather.weather,'rain','Weather remains fixed between players on the same day')
+    weather:finishTurn()
+    equal(weather.weather,'windy','Scheduled weather takes effect on the next round')
+    if rules.raw.items then
+        local itemGame=Game.new(rules,fixture(false))
+        local dropPos={x=1,y=4}
+        local holderPos={x=1,y=3}
+        itemGame.api.spawnItemAt('scouts_ring',dropPos)
+        equal(itemGame.api.getMapItemIdAt(dropPos.x,dropPos.y),9,'Map item has a native shared sequence ID')
+        equal(itemGame.api.getMapItemById(9).itemId,9,'Map item exposes its native item ID')
+        order(itemGame,3,'pickup',holderPos,dropPos)
+        equal(itemGame.units[3].itemId,'scouts_ring','Pickup equips map item')
+        equal(itemGame.api.getMapItemIdAt(dropPos.x,dropPos.y),-1,'Pickup removes map item')
+        equal(itemGame:unitClass(itemGame.units[3]).moveRange,5,'Held item applies movement modifier')
+        itemGame:finishTurn(); itemGame:finishTurn()
+        equal(Util.contains(itemGame:availableVerbs(itemGame.units[3]),'drop'),false,'Native item holder has no ordinary drop order')
+        itemGame.api.dropItem(3,dropPos)
+        equal(itemGame.units[3].itemId,'','Drop clears held item')
+        equal(itemGame:unitClass(itemGame.units[3]).moveRange,4,'Drop removes movement modifier')
+        equal(itemGame.api.getMapItemIdAt(dropPos.x,dropPos.y),10,'Drop creates a new map item ID')
+        local itemCopy=Game.new(rules,itemGame:snapshot())
+        equal(itemCopy.api.getMapItemById(10).type,'scouts_ring','Map item snapshot round trip')
+        local potionState=fixture(false)
+        potionState.units[3].health=25
+        local potion=Game.new(rules,potionState)
+        potion.api.spawnItemAt('small_healing_potion',dropPos)
+        order(potion,3,'pickup',holderPos,dropPos)
+        equal(potion.units[3].health,100,'Original consumable callback heals unit')
+        equal(potion.units[3].itemId,'','Consumable pickup does not equip an item')
+        equal(potion.api.getMapItemIdAt(dropPos.x,dropPos.y),-1,'Consumable pickup removes map item')
+        local equipState=fixture(false)
+        equipState.units={
+            {id=1,unitClassId='soldier',playerId=0,pos={x=3,y=2},health=50},
+            {id=2,unitClassId='soldier',playerId=1,pos={x=4,y=2}},
+            {id=3,unitClassId='archer',playerId=1,pos={x=5,y=2}}
+        }
+        local equipment=Game.new(rules,equipState)
+        for _,item in ipairs({'scouts_ring','whetstone','heros_sword','long_bow','shield'}) do
+            equipment.api.equipItem(1,item)
+        end
+        local holder=equipment.units[1]
+        local sword=equipment:unitClass(holder).weaponIds[1]
+        local bow=equipment:unitClass(equipment.units[3]).weaponIds[1]
+        equal(equipment:unitClass(holder).moveRange,5,'Simultaneous equipment modifiers retain earlier movement bonus')
+        equal(equipment:unitClass(holder).passiveMultiplier,2.5,'Whetstone critical multiplier matches native query')
+        equal(equipment.api.getWeapon(sword,'soldier',1).canCounterAttack,false,'Long bow disables counterattacks')
+        equal(equipment.api.getWeapon(sword,'soldier',1).canAttackAir,false,'Damage modifier preserves melee air-target restriction')
+        equal(math.abs(equipment:weaponDamage(sword,holder,equipment.units[2],false)-1.9250000715256)<1e-6,true,
+            'Stacked weapon damage matches native query')
+        equal(math.abs(equipment:weaponDamage(bow,equipment.units[3],holder,false)-0.26249998807907)<1e-6,true,
+            'Shield ranged damage matches native query')
+        equipment.api.unequipItem(1)
+        equal(equipment:unitClass(holder).moveRange,5,'Unequip removes only the current item modifier')
+        equal(math.abs(equipment:weaponDamage(bow,equipment.units[3],holder,false)-0.52499997615814)<1e-6,true,
+            'Unequip removes ranged damage reduction')
+        local equipmentCopy=Game.new(rules,equipment:snapshot())
+        equal(Json.encode(equipmentCopy:snapshot()),Json.encode(equipment:snapshot()),'Equipment modifier stack survives snapshot')
+    end
     equal(string.format('%016x',Random.hash('')),'ef46db3751d8e999','XXH64 empty input')
     equal(string.format('%016x',Random.hash(string.rep('1234567890',100))),'d1d66f6db90c6ddf','XXH64 long input')
     local samples={

@@ -22,7 +22,7 @@ function Game.new(rules, snapshot, options)
         seed=snapshot.seed or 1,rngEnabled=snapshot.rngEnabled==true,weather=snapshot.weather or 'sunny',fog=snapshot.fog==true,
         networkVersion=snapshot.networkVersion or '',biome=snapshot.biome or '',killRewardMultiplier=snapshot.killRewardMultiplier or 0,
         geometry=Util.copy(snapshot.geometry),visibilityCache={},observedDamage=Util.copy(snapshot.weaponDamage or {}),oracleDamage=options.oracleDamage==true,
-        classModifiers={},
+        classModifiers={},weatherSchedule={},
         nextId=snapshot.nextId or 1,orderId=snapshot.orderId or -1,done=snapshot.done==true,winner=snapshot.winner,
         actionCount=0,rejected=0,trace=options.trace,ready=false,processingDeaths={}},Game)
     assert(#self.terrain==self.width*self.height,'Terrain dimensions do not match snapshot')
@@ -45,13 +45,28 @@ function Game.new(rules, snapshot, options)
     end
     table.sort(self.playerOrder)
     for id,modifiers in pairs(snapshot.classModifiers or {}) do self.classModifiers[tonumber(id)]=Util.copy(modifiers) end
+    for turn,weather in pairs(snapshot.weatherSchedule or {}) do self.weatherSchedule[tonumber(turn)]=weather end
     for _, data in ipairs(snapshot.units or {}) do
         local u=Util.copy(rawUnitDefaults)
         for key,value in pairs(data) do u[key]=Util.copy(value) end
         self:initializeUnit(u,data)
         self.units[u.id]=u; self.nextId=math.max(self.nextId,u.id+1)
+        if not snapshot.classModifiersIncludeItems and u.itemId~='' then
+            local item=rules:item(u.itemId)
+            if item and item.unitClassModifierId then
+                local list=self.classModifiers[u.id] or {}
+                list[#list+1]=item.unitClassModifierId
+                self.classModifiers[u.id]=list
+            end
+        end
     end
-    for _, item in ipairs(snapshot.items or {}) do self.items[item.id]=Util.copy(item) end
+    for _, item in ipairs(snapshot.items or {}) do
+        local data=Util.copy(item)
+        data.itemId=assert(data.itemId or data.id,'Map item lacks its native ID')
+        data.id=nil
+        self.items[data.itemId]=data
+        self.nextId=math.max(self.nextId,data.itemId+1)
+    end
     for _, item in ipairs(snapshot.gizmos or {}) do self.gizmos[Util.key(item.pos,self.width)]=Util.copy(item) end
     for _, location in ipairs(snapshot.locations or {}) do self.locations[location.id]=Util.copy(location) end
     self:reindex()
@@ -62,6 +77,7 @@ function Game.new(rules, snapshot, options)
     self.Events=self.loader.require('wargroove/events')
     self.ready=true
     self.Wargroove.setTurnInfo(self.turn,self.currentPlayer)
+    self.Wargroove.setDifficulty(snapshot.damageMultiplier or 1)
     self.Wargroove.clearCaches()
     self.Events.startSession(Util.copy(snapshot.matchState or emptyMatchState))
     return self
@@ -117,14 +133,20 @@ function Game:unitAt(pos)
     return self:inBounds(pos) and self.occupancy[Util.key(pos,self.width)] or nil
 end
 
-function Game:reindex()
+function Game:reindex(updatedId)
     self.occupancy={}
     self.visibilityCache={}
     for id,u in pairs(self.units) do
         if not u.inTransport and self:inBounds(u.pos) then
             local key=Util.key(u.pos,self.width)
-            assert(not self.occupancy[key] or self.occupancy[key]==id, 'Two units occupy the same tile')
-            self.occupancy[key]=id
+            local previous=self.occupancy[key]
+            -- Some installed verbs commit a simultaneous permutation as a
+            -- sequence of unit updates. A destination can temporarily hold
+            -- two records until the remaining updates or deaths complete.
+            assert(not previous or self.inAction, 'Two units occupy the same tile')
+            if not previous or id==updatedId or (previous~=updatedId and id<previous) then
+                self.occupancy[key]=id
+            end
         end
     end
 end
@@ -133,6 +155,8 @@ function Game:commit(unit)
     local raw=Util.copy(unit)
     raw.unitClass=nil; raw.hasBeenKilled=nil; raw.verbUsed=nil; raw.interactionUsed=nil
     raw.pos=Util.position(raw.pos)
+    local class=self.rules:class(raw.unitClassId)
+    if raw.playerId<0 and class.isNeutraliseable then raw.health=class.maxHealth end
     -- Lua's setHealth also writes attribution to its cached unit table.
     -- The native unit retains its previous death attribution on nonlethal
     -- updates, including heals and recaptures of neutralized buildings.
@@ -143,7 +167,7 @@ function Game:commit(unit)
         raw.attackerUnitClass=previous.attackerUnitClass
     end
     self.units[raw.id]=raw
-    self:reindex()
+    self:reindex(raw.id)
 end
 
 function Game:spawn(owner,pos,classId,spent,state,faction,skin,facing)
@@ -164,6 +188,41 @@ function Game:remove(id)
     self.units[id]=nil; self.classModifiers[id]=nil; self:reindex()
 end
 
+function Game:setWeather(weather,daysAhead)
+    local turn=self.turn+(daysAhead or 0)
+    assert(turn>=self.turn and turn%1==0,'Invalid weather schedule')
+    if turn==self.turn then
+        self.weather=weather
+    else
+        self.weatherSchedule[turn]=weather
+    end
+end
+
+function Game:spawnItem(itemType,pos)
+    local id=self.nextId
+    self.nextId=id+1
+    local definition=self.rules:item(itemType)
+    if not definition then return end
+    self.items[id]={itemId=id,type=itemType,pos={x=pos.x,y=pos.y},isConsumable=definition.isConsumable==true,
+        unitTypeRestriction=Util.copy(definition.unitTypeRestriction or {})}
+end
+
+function Game:setHeldItem(id,itemType)
+    local unit=assert(self.units[id],'Unknown item holder')
+    if itemType=='' then
+        local previous=self.rules:item(unit.itemId)
+        if previous and previous.unitClassModifierId then self:popClassModifier(id,previous.unitClassModifierId) end
+    else
+        local item=self.rules:item(itemType)
+        if not item then return end
+        if item.unitClassModifierId then self:pushClassModifier(id,item.unitClassModifierId) end
+    end
+    unit.itemId=itemType
+    local cached=self.Wargroove.getUnitById(id)
+    if cached then cached.itemId=itemType end
+    self.visibilityCache={}
+end
+
 function Game:allies(a,b)
     return a==b or (self.players[a] and self.players[b] and self.players[a].team==self.players[b].team)
 end
@@ -176,22 +235,25 @@ function Game:visible(player,pos)
     if not self:inBounds(pos) then return false end
     if not self.fog then return true end
     if player < 0 then player=self.currentPlayer end
+    if self.actionVisibility and self.actionVisibility[player] then
+        return self.actionVisibility[player][Util.key(pos,self.width)]==true
+    end
     if not self.visibilityCache[player] then self.visibilityCache[player]=Visibility.forPlayer(self,player) end
     return self.visibilityCache[player][Util.key(pos,self.width)]==true
 end
 
-function Game:movementCost(classId,pos)
+function Game:movementCost(classId,pos,unit)
     if not self:inBounds(pos) then return nil end
     if self.playableBounds then
         local b=self.playableBounds
         if pos.x<b.left or pos.x>b.right or pos.y<b.top or pos.y>b.bottom then return nil end
     end
     if self.geometry and self.geometry.impassable[Util.key(pos,self.width)] then return nil end
-    local class=self.rules:class(classId)
+    local class=unit and self:unitClass(unit) or self.rules:class(classId)
     local terrain=self:terrainAt(pos)
     local costs=(terrain.biomeMovementCosts or {})[self.biome] or terrain.movementCost or {}
     local cost=costs[class.movementType]
-    if cost and cost > 0 and cost < 99 then return cost end
+    if cost and cost > 0 and cost < 99 then return class.ignoresTerrain and 1 or cost end
     return nil
 end
 
@@ -203,6 +265,16 @@ end
 function Game:canCross(unit,other)
     local class=self:unitClass(unit)
     return not other or self:allies(unit.playerId,other.playerId) or class.inAir or class.ignoresObstacles==true
+end
+
+-- Fog hides movable opponents from the path planner. Structures remain
+-- represented on the map even when their surrounding terrain is concealed.
+function Game:knownOccupant(player,pos)
+    local id=self:unitAt(pos)
+    local unit=self.units[id]
+    if unit and self:enemies(player,unit.playerId) and not self:unitClass(unit).isStructure
+        and not self:visible(player,pos) then return nil end
+    return id
 end
 
 function Game:neighbors(pos)
@@ -228,12 +300,12 @@ function Game:reachable(unit)
         local key=Util.key(node.pos,self.width)
         if not settled[key] then
             settled[key]=true
-            local occupant=self:unitAt(node.pos)
+            local occupant=self:knownOccupant(unit.playerId,node.pos)
             if occupant==unit.id or (not occupant and self:canStandAt(unit.unitClassId,node.pos)) then results[key]=node end
             for _, pos in ipairs(self:neighbors(node.pos)) do
                 local nextKey=Util.key(pos,self.width)
-                local other=self.units[self:unitAt(pos)]
-                local step=self:movementCost(unit.unitClassId,pos)
+                local other=self.units[self:knownOccupant(unit.playerId,pos)]
+                local step=self:movementCost(unit.unitClassId,pos,unit)
                 if step and self:canCross(unit,other) then
                     local cost=node.cost+step
                     if cost<=maxMove and (not nodes[nextKey] or cost<nodes[nextKey].cost) then
@@ -314,13 +386,15 @@ function Game:giveVictory(id)
     self.done=true
     self.winner=self.winner or id
     self.players[id].victorious=true
+    if self.observeResult then self.observeResult('giveVictory',id,self:snapshot(true)) end
 end
 
 function Game:eliminate(id)
     if self.players[id] then self.players[id].eliminated=true end
     local alive={}
     for _, p in ipairs(self.playerOrder) do if not self.players[p].eliminated then alive[#alive+1]=p end end
-    if #alive==1 then self:giveVictory(alive[1]) end
+    if self.observeResult then self.observeResult('eliminate',id,self:snapshot(true)) end
+    if #self.triggers==0 and #alive==1 then self:giveVictory(alive[1]) end
 end
 
 function Game:processDeaths()
@@ -375,6 +449,7 @@ function Game:availableVerbs(unit)
         if self.rules.raw.verbs[verb] and self.rules.raw.verbs[verb].isBasicAttack then hasAttack=true end
     end
     if not class.isStructure then add('wait') end
+    if not class.isStructure and next(self.items) then add('pickup') end
     if class.canAttack and not hasAttack and #class.weaponIds>0 then add('attack') end
     if class.canBeReinforced and not class.isStructure then add('reinforce') end
     for _, id in ipairs({unit.grooveId,unit.miniGrooveId}) do
@@ -392,12 +467,12 @@ function Game:validatePath(unit,path,endPos,ignoreSpeed)
     local cost=0
     for i=2,#path do
         local pos=path[i]
-        local other=self.units[self:unitAt(pos)]
-        local step=self:movementCost(unit.unitClassId,pos)
+        local other=self.units[self:knownOccupant(unit.playerId,pos)]
+        local step=self:movementCost(unit.unitClassId,pos,unit)
         if Util.distance(path[i-1],pos)~=1 or not step or not self:canCross(unit,other) then return false end
         cost=cost+step
     end
-    local occupant=self:unitAt(endPos)
+    local occupant=self:knownOccupant(unit.playerId,endPos)
     return (occupant==unit.id or (not occupant and self:canStandAt(unit.unitClassId,endPos)))
         and (ignoreSpeed or cost<=self:unitClass(unit).moveRange)
 end
@@ -411,12 +486,14 @@ function Game:actionPath(action,unit)
     return node and node.path
 end
 
-function Game:validate(action)
+function Game:validate(action,internal)
     if self.done then return nil,'match complete' end
     local unit=self.units[action.unitId]
     if not unit or unit.playerId~=self.currentPlayer or unit.hadTurn or unit.inTransport or unit.health<=0 then return nil,'unit cannot act' end
     if not self:inBounds(action.pos) then return nil,'destination outside map' end
-    if not Util.contains(self:availableVerbs(unit),action.verb) then return nil,'unavailable verb' end
+    if not Util.contains(self:availableVerbs(unit),action.verb) and not (internal and action.verb=='ambushed') then
+        return nil,'unavailable verb'
+    end
     local path=self:actionPath(action,unit)
     if not path then return nil,'unreachable destination' end
     local endPos=Util.position(path[#path] or unit.pos)
@@ -429,14 +506,15 @@ function Game:validate(action)
     local targetPos=action.targetPos
     if selfTarget then
         if targetPos and not Util.same(targetPos,endPos) then return nil,'untargeted verb uses the destination tile' end
-        targetPos=endPos
+        targetPos={x=endPos.x,y=endPos.y}
     end
     if not action.ignoreRange then
         local targetType=verb:getTargetType()
         if targetType and not selfTarget then
             local targetFound=false
             if action.targetPos then
-                for _,target in ipairs(W.getTargetsInRangeAfterMove(actor,endPos,endPos,verb:getMaximumRange(actor,endPos),targetType)) do
+                local range=math.min(verb:getMaximumRange(actor,endPos),self.width+self.height)
+                for _,target in ipairs(W.getTargetsInRangeAfterMove(actor,endPos,endPos,range,targetType)) do
                     if Util.same(target,action.targetPos) then targetFound=true; break end
                 end
             end
@@ -471,14 +549,101 @@ function Game:validate(action)
     return {path=path,verb=verb,unit=actor,endPos=endPos,targetPos=targetPos}
 end
 
-function Game:apply(action)
-    local validated,reason=self:validate(action)
+function Game:ambushOrder(action,validated)
+    if not self.fog or action.verb=='ambushed' then return nil end
+    local unit=self.units[action.unitId]
+    local path=validated.path
+    local lastSafe=1
+    for i=2,#path do
+        local pos=path[i]
+        local occupant=self.units[self:unitAt(pos)]
+        if occupant and (not self:canCross(unit,occupant) or i==#path) then
+            local shortened={}
+            for j=1,lastSafe do shortened[j]=Util.copy(path[j]) end
+            local destination=shortened[#shortened]
+            return {unitId=unit.id,verb='ambushed',pos=destination,targetPos=destination,param='ok',path=shortened,usesTurn=true,
+                requestedOrder=Util.copy(action)}
+        end
+        if not occupant and self:canStandAt(unit.unitClassId,pos) then lastSafe=i end
+    end
+end
+
+-- Run the installed pre-execution callback with explicit agent choices. The
+-- separate Lua session keeps selection state and cancellation local to planning.
+function Game:prepareAction(action,choose)
+    local unit=self.units[action.unitId]
+    if self.done or not unit or unit.playerId~=self.currentPlayer or unit.hadTurn or unit.inTransport or unit.health<=0 then
+        return nil,'unit cannot act'
+    end
+    if not self:inBounds(action.pos) or not Util.contains(self:availableVerbs(unit),action.verb) then
+        return nil,'invalid verb or destination'
+    end
+    local path=self:actionPath(action,unit)
+    if not path then return nil,'unreachable destination' end
+    local definition=self.rules.raw.verbs[action.verb]
+    local prepared=Util.copy(action)
+    prepared.path=path
+    if not definition.preExecute then
+        local valid,reason=self:validate(prepared)
+        if not valid then return nil,reason end
+        return prepared
+    end
+    local planning=Game.new(self.rules,self:snapshot())
+    local actor=planning.Wargroove.getUnitById(unit.id)
+    local verb=planning:verb(action.verb)
+    local target=definition.targetted and action.targetPos or nil
+    local param=action.param or ''
+    if not verb:canExecute(actor,action.pos,target,param) then return nil,'verb cannot execute' end
+    local selection={actor=actor,verb=verb,endPos=action.pos,target=target,param=param}
+    selection.choose=function(kind,options)
+        local value=choose(kind,Util.copy(options))
+        if value==nil then return nil end
+        for _,option in ipairs(options) do
+            if value==option or (kind=='target' and type(value)=='table' and Util.same(value,option)) then
+                return Util.copy(option)
+            end
+        end
+        error('Invalid '..kind..' selection')
+    end
+    planning.selection=selection
+    local thread=coroutine.create(function() return verb:preExecute(actor,target,param,action.pos) end)
+    for _=1,10000 do
+        local ok,shouldExecute,executionParam=coroutine.resume(thread,1000)
+        if not ok then error(shouldExecute,0) end
+        if coroutine.status(thread)=='dead' then
+            if not shouldExecute then return nil,'selection cancelled' end
+            prepared.param=executionParam or param
+            prepared.targetPos=selection.target or action.targetPos
+            local valid,reason=planning:validate(prepared)
+            if not valid then return nil,reason end
+            return prepared
+        end
+    end
+    error('Unfinished verb preparation')
+end
+
+function Game:apply(action,observeSettled,internal)
+    local validated,reason=self:validate(action,internal)
     if not validated then self.rejected=self.rejected+1; return false,reason end
+    local ambush=self:ambushOrder(action,validated)
+    if ambush then
+        action=ambush
+        validated=assert(self:validate(action,true))
+    end
     if self.trace then self.trace('before',action,self:snapshot(true)) end
     self.inAction=true
     local W=self.Wargroove
     local id=action.unitId
     local usesTurn=action.usesTurn~=false
+    -- The native verb sees the union of visibility at the original and
+    -- destination positions. Ownership and spawns refresh on the next frame.
+    local previousVisibility=self.actionVisibility
+    if self.fog then
+        self.actionVisibility={}
+        for _,player in ipairs(self.playerOrder) do
+            self.actionVisibility[player]=Visibility.forPlayer(self,player)
+        end
+    end
     W:doPreVerb(id,action.verb,validated.targetPos,action.param or '',validated.path)
     self.loader.scheduler.drain()
     W:doStateConditionals(id,action.verb,validated.targetPos,action.param or '',validated.path)
@@ -491,6 +656,13 @@ function Game:apply(action)
         local facing=last.x>previous.x and 1 or last.x<previous.x and 3 or last.y>previous.y and 2 or 0
         actor.pos={x=last.x,y=last.y,facing=facing}
         W.updateUnit(actor)
+        if self.actionVisibility then
+            for _,player in ipairs(self.playerOrder) do
+                for key in pairs(Visibility.forPlayer(self,player)) do
+                    self.actionVisibility[player][key]=true
+                end
+            end
+        end
     end
     if self.units[id] then W.clearCaches() end
     validated.verb:executeEntry(id,action.verb,validated.targetPos,action.param or '',validated.path,usesTurn,false)
@@ -500,7 +672,10 @@ function Game:apply(action)
     for _,unit in pairs(self.units) do unit.startPos=Util.position(unit.pos) end
     W.clearCaches()
     self.inAction=false; self.actionCount=self.actionCount+1
+    if observeSettled then observeSettled(self:snapshot(true)) end
     self:checkEvents('endOfUnitTurn')
+    self.actionVisibility=previousVisibility
+    self.visibilityCache={}
     if self.trace then self.trace('after',action,self:snapshot(true)) end
     return true
 end
@@ -519,36 +694,85 @@ function Game:requestAction(selectable,destinations,targets,verb,usesTurn,ignore
     return false
 end
 
-function Game:legalActions()
+function Game:appendUnloadActions(result,actor,endPos,path,verb)
+    if not verb:canExecuteAnywhere(actor) or not verb:canExecuteAt(actor,endPos) then return end
+    local placements,occupied,targets={},{},{}
+    for _,id in ipairs(actor.loadedUnits) do
+        targets[id]=verb:getTargets(actor,endPos,tostring(id))
+    end
+    local function addFrom(start)
+        for i=start,#actor.loadedUnits do
+            local id=actor.loadedUnits[i]
+            for _,target in ipairs(targets[id]) do
+                local key=Util.key(target,self.width)
+                if not occupied[key] then
+                    placements[id]=target; occupied[key]=true
+                    result[#result+1]={unitId=actor.id,verb='unload',pos=Util.copy(endPos),targetPos=Util.copy(target),
+                        param=verb:targetsToString(placements),path=Util.copy(path)}
+                    addFrom(i+1)
+                    placements[id]=nil; occupied[key]=nil
+                end
+            end
+        end
+    end
+    addFrom(1)
+end
+
+function Game:legalActions(choose,allowedVerbs)
+    if self.done then return {} end
     local result={}
     self.Wargroove.clearCaches()
+    local defaultPreparation=self.loader.require('wargroove/verb').preExecute
     for _, id in ipairs(Util.sortedKeys(self.units)) do
         local unit=self.units[id]
         if unit.playerId==self.currentPlayer and not unit.hadTurn and not unit.inTransport and unit.health>0 then
             local actor=self.Wargroove.getUnitById(id)
             local reachable=self:reachable(unit)
+            local verbs=self:availableVerbs(unit)
+            if allowedVerbs then
+                local filtered={}
+                for _,verb in ipairs(verbs) do
+                    if allowedVerbs[verb] then filtered[#filtered+1]=verb end
+                end
+                verbs=filtered
+            end
             for _, key in ipairs(Util.sortedKeys(reachable)) do
                 local destination=reachable[key]
                 local endPos=destination.pos
-                for _, verbId in ipairs(self:availableVerbs(unit)) do
+                for _, verbId in ipairs(verbs) do
                     local verb=self:verb(verbId)
                     local targetType=verb:getTargetType()
                     local definition=self.rules.raw.verbs[verbId]
                     local selfTarget=not definition.targetted and not definition.preExecute
                     local params=verbId=='recruit' and unit.recruits or {''}
                     if verbId=='unload' then
-                        params={}
-                        for _,loadedId in ipairs(unit.loadedUnits) do params[#params+1]=tostring(loadedId) end
+                        self:appendUnloadActions(result,actor,endPos,destination.path,verb)
+                        goto nextVerb
                     end
                     for _, param in ipairs(params) do
                         if verb:canExecuteAnywhere(actor) and verb:canExecuteAt(actor,endPos) then
-                            local targets=selfTarget and {endPos} or (targetType and self.Wargroove.getTargetsInRangeAfterMove(actor,endPos,endPos,verb:getMaximumRange(actor,endPos),targetType) or {false})
+                            local targets=selfTarget and {endPos} or (targetType and verb:getTargets(actor,endPos,param) or {false})
                             for _, target in ipairs(targets) do
                                 if verb:canExecute(actor,endPos,not selfTarget and (target or nil) or nil,param) then
                                     local executionParam=param
-                                    if verbId=='unload' then executionParam=param..':'..target.x..','..target.y end
                                     if verbId=='groove_raise_dead' then executionParam=target.x..','..target.y end
-                                    result[#result+1]={unitId=id,verb=verbId,pos=Util.copy(endPos),targetPos=target and Util.copy(target) or nil,param=executionParam,path=Util.copy(destination.path)}
+                                    local action={unitId=id,verb=verbId,pos=Util.copy(endPos),targetPos=target and Util.copy(target) or nil,
+                                        param=executionParam,path=Util.copy(destination.path)}
+                                    if definition.preExecute and verb.preExecute~=defaultPreparation and verbId~='groove_raise_dead' then
+                                        local firstTarget=not definition.targetted and target
+                                        action=self:prepareAction(action,function(kind,options)
+                                            if choose then return choose(action,kind,options) end
+                                            if kind=='target' and firstTarget then
+                                                local preferred=firstTarget
+                                                firstTarget=nil
+                                                for _,option in ipairs(options) do
+                                                    if Util.same(preferred,option) then return option end
+                                                end
+                                            end
+                                            return options[1]
+                                        end)
+                                    end
+                                    if action then result[#result+1]=action end
                                     if verbId=='groove_raise_dead' and verb:getCurrentGrooveTier(actor)==2 then
                                         for _,second in ipairs(targets) do
                                             if not Util.same(target,second) and verb:canExecute(actor,endPos,second,'') then
@@ -561,6 +785,7 @@ function Game:legalActions()
                             end
                         end
                     end
+                    ::nextVerb::
                 end
             end
         end
@@ -586,6 +811,10 @@ function Game:finishTurn()
         if id>self.currentPlayer and not self.players[id].eliminated then self.currentPlayer=id; goto startTurn end
     end
     self.turn=self.turn+1
+    if self.weatherSchedule[self.turn] then
+        self.weather=self.weatherSchedule[self.turn]
+        self.weatherSchedule[self.turn]=nil
+    end
     for _, id in ipairs(self.playerOrder) do if not self.players[id].eliminated then self.currentPlayer=id; break end end
     ::startTurn::
     local player=self.players[self.currentPlayer]
@@ -634,13 +863,19 @@ function Game:snapshot(detailed)
     local snapshot={width=self.width,height=self.height,terrain=Util.copy(self.terrain),units=units,players=players,items=items,gizmos=gizmos,locations=locations,
         turn=self.turn,currentPlayer=self.currentPlayer,seed=self.seed,rngEnabled=self.rngEnabled,fog=self.fog,weather=self.weather,
         killRewardMultiplier=self.killRewardMultiplier,blessings=Util.copy(self.blessings),playerCounters=Util.copy(self.playerCounters),
-        metaLocations=Util.copy(self.metaLocations),
+        metaLocations=Util.copy(self.metaLocations),damageMultiplier=self.Wargroove.getDamageMultiplier(),
         geometry=Util.copy(self.geometry),networkVersion=self.networkVersion,biome=self.biome,
         done=self.done,winner=self.winner,nextId=self.nextId,orderId=self.orderId,matchState=self.Events.getMatchState(),triggers=Util.copy(self.triggers)}
     snapshot.classModifiers={}
     for id,modifiers in pairs(self.classModifiers) do snapshot.classModifiers[tostring(id)]=Util.copy(modifiers) end
+    snapshot.classModifiersIncludeItems=true
+    snapshot.weatherSchedule={}
+    for turn,weather in pairs(self.weatherSchedule) do snapshot.weatherSchedule[tostring(turn)]=weather end
     if detailed then
+        for _,player in ipairs(players) do player.opponents=self.api.getNumberOfOpponents(player.id) end
         snapshot.terrainDefence={}
+        snapshot.skyDefence={}
+        snapshot.counterModifier={}
         snapshot.visibility={}
         snapshot.playerVisibility={}
         snapshot.unitVisibility={}
@@ -657,6 +892,8 @@ function Game:snapshot(detailed)
                 local pos={x=x,y=y}
                 local key=Util.key(pos,self.width)
                 snapshot.terrainDefence[key]=self.Wargroove.getTerrainDefenceAt(pos)
+                snapshot.skyDefence[key]=self.Wargroove.getSkyDefenceAt(pos)
+                snapshot.counterModifier[key]=self.Wargroove.getCounterModifierAt(pos)
                 for _,id in ipairs(self.playerOrder) do
                     snapshot.visibility[tostring(id)][key]=self.Wargroove.canAIPlayerSeeTile(id,pos)
                     snapshot.playerVisibility[tostring(id)][key]=self.Wargroove.canPlayerSeeTile(id,pos)

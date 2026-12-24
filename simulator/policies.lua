@@ -1,5 +1,6 @@
 local Util = require 'simulator.util'
 local Policies = {}
+local greedyVerbs={capture=true,attack=true,recruit=true,wait=true,reinforce=true}
 
 local function value(game,unit)
     local class=game.rules:class(unit.unitClassId)
@@ -49,7 +50,7 @@ function Policies.greedy(game)
     for _=1,budget do
         if game.done then return end
         local best,bestScore=nil,-math.huge
-        for _,action in ipairs(game:legalActions()) do
+        for _,action in ipairs(game:legalActions(nil,greedyVerbs)) do
             local candidate=score(game,action)
             if candidate>bestScore then best,bestScore=action,candidate end
         end
