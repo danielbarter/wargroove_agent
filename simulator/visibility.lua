@@ -17,27 +17,30 @@ local function unobstructed(game,origin,target)
     return true
 end
 
-function Visibility.forPlayer(game,player)
-    local visible={}
-    for _,unit in pairs(game.units) do
-        if unit.health>0 and not unit.inTransport and game:allies(player,unit.playerId) and game:inBounds(unit.pos) then
-            local class=game:unitClass(unit)
-            local origin=unit.pos
-            local radius=(class.sightRange or 0)+(game:terrainAt(origin).sightBonus or 0)
-            local over=class.canSeeOverTerrain==true
-            for dy=-radius,radius do
-                for dx=-(radius-math.abs(dy)),radius-math.abs(dy) do
-                    local pos={x=origin.x+dx,y=origin.y+dy}
-                    if game:inBounds(pos) then
-                        local terrain=game:terrainAt(pos)
-                        local distance=math.abs(dx)+math.abs(dy)
-                        if (over or distance<=1 or not terrain.fowCover) and (over or unobstructed(game,origin,pos)) then
-                            visible[Util.key(pos,game.width)]=true
-                        end
-                    end
+function Visibility.addUnit(game,unit,visible)
+    if unit.health<=0 or unit.inTransport or not game:inBounds(unit.pos) then return end
+    local class=game:unitClass(unit)
+    local origin=unit.pos
+    local radius=(class.sightRange or 0)+(game:terrainAt(origin).sightBonus or 0)
+    local over=class.canSeeOverTerrain==true
+    for dy=-radius,radius do
+        for dx=-(radius-math.abs(dy)),radius-math.abs(dy) do
+            local pos={x=origin.x+dx,y=origin.y+dy}
+            if game:inBounds(pos) then
+                local terrain=game:terrainAt(pos)
+                local distance=math.abs(dx)+math.abs(dy)
+                if (over or distance<=1 or not terrain.fowCover) and (over or unobstructed(game,origin,pos)) then
+                    visible[Util.key(pos,game.width)]=true
                 end
             end
         end
+    end
+end
+
+function Visibility.forPlayer(game,player)
+    local visible={}
+    for _,unit in pairs(game.units) do
+        if game:allies(player,unit.playerId) then Visibility.addUnit(game,unit,visible) end
     end
     return visible
 end

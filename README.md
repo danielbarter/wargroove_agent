@@ -80,7 +80,10 @@ computational definitions, plus a build identifier and file checksums. It is
 generated locally and excluded from version control. The remote machine needs
 no Steam installation, Proton, game executable, graphics or Python.
 
-The benchmark alternates seats with the same seed in each pair of matches.
+The benchmark rotates agents through the seats with the same seed in each
+rotation. For a captured four-player position, use `--state FILE` and
+`--p3 NAME --p4 NAME` to assign the additional seats. Extra seats default to
+`greedy`.
 It prints JSONL match outcomes and a summary. Matches that reach the round
 limit are counted separately. Use `--trace FILE` to save tactical states and
 actions, `--state FILE` to start from a captured position, and `--fallback none`
@@ -102,6 +105,10 @@ tools/extract_sim_trace.py /path/to/Wargroove2/log.txt simulation-results/live.j
 tools/simulate.sh --replay simulation-results/live.jsonl
 ```
 
+For a match played with a different income setting, pass its value to the
+extractor with `--income-percent`, such as `--income-percent 60`. The setting
+is saved in the replay and starting snapshot. Older snapshots default to 100.
+
 The native catalog contains the game's actual class, weapon and groove query
 results. Some groove costs differ from the shipped modpacker definitions.
 To use the catalog in a fresh rule bundle, run
@@ -121,10 +128,9 @@ unloading, healing and summoning groove effects, and initial and post-action
 fog-of-war and map-geometry observations from build 19410034. Native seeded
 random queries also match the controlled reference samples. Three controlled
 groove and reinforcement observations still differ in the native order
-counter. A controlled fog ambush matches its unit state updates, with
-remaining discrepancies in the order counter and fog visibility of
-test-spawned units. The fidelity requirement is exact tactical state
-transitions. Additional ambush cases, specialized abilities, further death
+counter. A controlled fog ambush matches its unit state and published fog,
+with a remaining order-counter discrepancy. The fidelity requirement is exact
+tactical state transitions. Additional ambush cases, specialized abilities, further death
 effects, map triggers and other advanced mechanics still need differential
 coverage.
 

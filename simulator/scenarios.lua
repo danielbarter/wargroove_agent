@@ -1,5 +1,11 @@
 local Scenarios = {}
 
+local function objective(id,condition,parameters,action)
+    return {id=id,enabled=true,players={1,1},recurring='oncePerPlayer',
+        conditions={{id=condition,enabled=true,parameters=parameters}},
+        actions={{id=action,enabled=true,parameters={'current'}}}}
+end
+
 -- Original geometric test fixture, parameterized by seed. The simulator also
 -- accepts complete tactical snapshots captured from a user's installed game.
 function Scenarios.training(seed)
@@ -25,6 +31,12 @@ function Scenarios.training(seed)
     pair('hq',0,0); pair('barracks',1,1); pair('city',0,2); pair('commander_mercia',2,2); pair('soldier',3,3); pair('soldier',1,3)
     add(-1,'city',4,1); add(-1,'city',8,7); add(-1,'city',5,4); add(-1,'city',7,4); add(-1,'city',6,2); add(-1,'city',6,6)
     return {width=width,height=height,terrain=terrain,units=units,players={{id=0,team=0,money=400},{id=1,team=1,money=400}},
+        triggers={
+            objective('no_units','unit_presence',{'current','0','0','*unit_structure','-1'},'eliminate'),
+            objective('lost_commander','unit_lost',{'*commander','current','-1'},'eliminate'),
+            objective('lost_hq','unit_lost',{'hq','current','-1'},'eliminate'),
+            objective('last_team','number_of_opponents',{'current','0','0'},'victory'),
+        },
         currentPlayer=0,turn=1,seed=seed,rngEnabled=false,fog=false}
 end
 

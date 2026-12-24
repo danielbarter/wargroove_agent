@@ -3,7 +3,7 @@ local compiledGameplay = {}
 
 -- Load the installed, unmodified gameplay scripts into a per-match environment.
 -- In-game mods receive their own module cache and resolve the same require paths.
-local function create(root, api, logger)
+local function create(root, api, logger, advanceFrame)
     local cache = {}
     local environment = setmetatable({wargrooveAPI=api, print=logger or function() end}, {__index=_G})
     environment._G = environment
@@ -19,7 +19,7 @@ local function create(root, api, logger)
             return result
         end
     }
-    cache['wargroove/resumable'] = Util.resumable()
+    cache['wargroove/resumable'] = Util.resumable(advanceFrame)
     local agentCaches = {}
     local function loadModule(path, env)
         local chunk, err = loadfile(path, 't', env)

@@ -35,6 +35,111 @@ function Test.run(data)
         assert(actual==expected,label..': expected '..tostring(expected)..', got '..tostring(actual))
         checks=checks+1
     end
+    local terminalState=fixture(false)
+    terminalState.units[3].pos={x=6,y=1}
+    terminalState.units[5].health=1
+    terminalState.triggers={
+        {id='test_defeat',enabled=true,players={0,1},recurring='oncePerPlayer',conditions={
+            {id='unit_lost',enabled=true,parameters={'commander_valder','current','-1'}}},
+            actions={{id='eliminate',enabled=true,parameters={'current'}}}},
+        {id='test_victory',enabled=true,players={1,0},recurring='oncePerPlayer',conditions={
+            {id='number_of_opponents',enabled=true,parameters={'current','0','0'}}},
+            actions={{id='victory',enabled=true,parameters={'current'}}}},
+    }
+    local results={}
+    local terminal=Game.new(rules,terminalState,{observeResult=function(operation,player,snapshot)
+        results[#results+1]={operation=operation,player=player,done=snapshot.done}
+    end})
+    local terminalSettled
+    assert(terminal:apply({unitId=3,verb='attack',pos={x=6,y=1},targetPos={x=7,y=1}},function(snapshot) terminalSettled=snapshot end))
+    equal(terminalSettled.done,false,'Settled verb precedes victory events')
+    equal(terminal.winner,0,'Commander loss trigger awards victory')
+    equal(results[1].operation,'eliminate','Death triggers elimination first')
+    equal(results[2].operation,'giveVictory','Victory follows elimination')
+    equal(results[2].done,true,'Victory callback observes terminal state')
+    equal(#terminal:legalActions(),0,'Terminal position offers no orders')
+    local scripted=Game.new(rules,terminalState)
+    assert(scripted:requestAction({3},{{x=6,y=1}},{{x=7,y=1}},'attack',true,false,false,''))
+    equal(scripted.done,false,'Script-dispatched attack defers trigger evaluation')
+    local pending=scripted:snapshot()
+    equal(#pending.pendingEvents.deaths,1,'Pending death survives settled script action')
+    equal(pending.metaUnitClasses.last_death.id,'commander_valder','Death metadata identifies lost unit class')
+    local deferred=Game.new(rules,Json.decode(Json.encode(pending)))
+    deferred:finishTurn()
+    equal(deferred.winner,0,'Restored pending death triggers victory at end of turn')
+    equal(deferred.turn,1,'Terminal end-of-turn event prevents round transition')
+    equal(deferred.orderId,pending.orderId+1,'End-turn command increments order counter')
+    local multiplayer=Util.copy(terminalState)
+    multiplayer.players[3]={id=2,team=2,money=100}
+    multiplayer.players[4]={id=3,team=3,money=100}
+    multiplayer.units[2].playerId=1
+    multiplayer.units[2].health=57
+    multiplayer.units[9]={id=9,unitClassId='soldier',playerId=1,pos={x=5,y=0}}
+    multiplayer.units[10]={id=10,unitClassId='drone',playerId=1,pos={x=2,y=0}}
+    multiplayer.units[11]={id=11,unitClassId='soldier',playerId=0,pos={x=3,y=0}}
+    multiplayer.units[12]={id=12,unitClassId='commander_mercia',playerId=2,pos={x=4,y=4}}
+    multiplayer.units[13]={id=13,unitClassId='commander_valder',playerId=3,pos={x=8,y=0}}
+    local four=Game.new(rules,multiplayer)
+    assert(four:requestAction({3},{{x=6,y=1}},{{x=7,y=1}},'attack',true,false,false,''))
+    local nextTurn
+    four:finishTurn(false,function(snapshot) nextTurn=snapshot end)
+    equal(nextTurn.currentPlayer,2,'Defeated player is skipped in four-player match')
+    equal(nextTurn.players[2].eliminated,true,'Elimination precedes cleanup at next turn')
+    equal(nextTurn.pendingEliminations[1],1,'Saved start-of-turn state preserves pending elimination')
+    equal(four.done,false,'Other opponents keep match active')
+    equal(four.units[6],nil,'Defeated HQ is removed')
+    equal(four.units[9],nil,'Defeated soldier is removed')
+    equal(four.units[10],nil,'Defeated drone is removed')
+    equal(four.units[11].health,100,'Defeated drone does not damage its neighbors')
+    equal(four.units[2].playerId,-1,'Defeated city becomes neutral')
+    equal(four.units[2].health,100,'Neutralized city recovers full health')
+    equal(four.units[2].killedByLosing,true,'Neutralized city retains defeat marker')
+    equal(four.Wargroove.getMetaUnitClass('last_death').id,'hq','Deferred removal reports HQ after later unit IDs')
+    local resumed=Game.new(rules,Json.decode(Json.encode(nextTurn)))
+    resumed:checkEvents('startOfTurn')
+    resumed:cleanupEliminations()
+    equal(Json.encode(resumed:snapshot()),Json.encode(four:snapshot()),'Pending elimination survives snapshot round trip')
+    local teamState=Util.copy(multiplayer)
+    teamState.players[3].team=1
+    teamState.players[4].team=0
+    teamState.triggers[1].players={1,1,1,1}
+    teamState.triggers[1].conditions[1].parameters[1]='*commander'
+    teamState.triggers[2].players={1,1,1,1}
+    local teamResults={}
+    local team=Game.new(rules,teamState,{observeResult=function(operation,player,snapshot)
+        teamResults[#teamResults+1]={operation=operation,player=player,opponents=snapshot.players[1].opponents}
+    end})
+    assert(team:requestAction({3},{{x=6,y=1}},{{x=7,y=1}},'attack',true,false,false,''))
+    team:finishTurn()
+    equal(teamResults[1].opponents,1,'One opposing seat remains after first elimination')
+    equal(teamResults[2].player,2,'Losing an allied commander eliminates the other seat')
+    equal(teamResults[2].opponents,0,'Both opposing seats have been eliminated')
+    equal(teamResults[3].operation,'giveVictory','Victory follows both eliminations')
+    equal(teamResults[4].player,3,'Second allied seat receives its own victory')
+    equal(team.players[0].victorious,true,'First allied seat is victorious')
+    equal(team.players[3].victorious,true,'Second allied seat is victorious')
+    equal(team.units[12].health,100,'Terminal elimination leaves defeated units in place')
+    local customVictory=Game.new(rules,teamState)
+    customVictory:giveVictory(3)
+    customVictory:giveVictory(0)
+    equal(customVictory:snapshot().winner,0,'Winner field uses the first victorious seat in player order')
+    local emptyTurn=Game.new(rules,fixture(false))
+    emptyTurn:finishTurn()
+    equal(emptyTurn.orderId,0,'Empty turn advances native order counter')
+    emptyTurn:finishTurn(true)
+    equal(emptyTurn.orderId,0,'Replay from end-turn callback preserves submitted order counter')
+    local difficulty=fixture(false)
+    difficulty.damageMultiplier=0.5
+    difficulty.players[1].human=true
+    difficulty.players[2].human=true
+    difficulty.units[3].pos={x=6,y=1}
+    difficulty.units[5].unitClassId='soldier'
+    difficulty.units[5].health=100
+    local manualCombat=Game.new(rules,difficulty)
+    local scriptCombat=Game.new(rules,difficulty)
+    order(manualCombat,3,'attack',{x=6,y=1},{x=7,y=1})
+    assert(scriptCombat:requestAction({3},{{x=6,y=1}},{{x=7,y=1}},'attack',true,false,false,''))
+    equal(manualCombat.units[5].health>scriptCombat.units[5].health,true,'Human damage setting applies to manual combat')
     local game=Game.new(rules,fixture(false))
     order(game,1,'capture',{x=1,y=1},{x=2,y=1})
     equal(game.units[2].health,17,'Capture rounds down')
@@ -58,6 +163,28 @@ function Test.run(data)
     game:finishTurn()
     equal(game.turn,2,'Round advances after last player')
     equal(game.units[2].health,27,'Owned city regeneration')
+    local economy=fixture(false)
+    economy.incomePercent=60
+    economy.units[2].playerId=0
+    economy.units[4].playerId=0
+    local economyGame=Game.new(rules,economy)
+    economyGame:beginMatch(nil,{{id=1398030592,value=1}})
+    equal(economyGame.players[0].money,620,'Configured income applies to the opening turn')
+    local economyCopy=Game.new(rules,Json.decode(Json.encode(economyGame:snapshot())))
+    equal(#economyCopy.Events.getMatchState().mapCounters,0,'Recorded roster choices stay out of the tactical trigger context')
+    equal(economyCopy:snapshot().matchState.mapCounters[1].value,1,'Recorded roster choice survives snapshot restore')
+    economyCopy:finishTurn()
+    equal(economyCopy.players[1].money,160,'Saved income percentage applies to the next turn')
+    if (rules.raw.modifiers or {}).thiefs_hand then
+        economy.classModifiers={['1']={'thiefs_hand'},['2']={'thiefs_hand'},['4']={'thiefs_hand'}}
+        local modified=Game.new(rules,economy)
+        modified:beginMatch()
+        equal(modified.players[0].money,600,'Income modifiers are applied after scaling and cannot create a negative payment')
+        economy.incomePercent=330
+        local raised=Game.new(rules,economy)
+        raised:beginMatch()
+        equal(raised.players[0].money,1140,'Flat income modifiers retain their amount at higher income settings')
+    end
     equal(game.units[1].health,40,'Commander regeneration at own turn')
 
     local transport=Game.new(rules,fixture(false))
@@ -278,7 +405,39 @@ function Test.run(data)
     local settled
     assert(moving:apply({unitId=1,verb='wait',pos={x=4,y=1}},function(snapshot) settled=snapshot end))
     equal(settled.visibility['0'][Util.key(originSight,moving.width)],true,'Moving retains origin visibility during the verb')
+    equal(Game.new(rules,settled):visible(0,originSight),true,'Saved movement snapshot retains published origin sight')
     equal(moving:visible(0,originSight),false,'Origin visibility refreshes after the verb')
+    local fogSpawn=Game.new(rules,movingState)
+    local concealed={x=8,y=4}
+    equal(fogSpawn:visible(0,concealed),false,'Fog starts concealed at spawn tile')
+    local fogUnitId=fogSpawn.Wargroove.spawnUnit(0,concealed,'soldier',false)
+    equal(fogSpawn.Wargroove.canAIPlayerSeeTile(0,concealed),false,'Lua spawn leaves published fog unchanged')
+    fogSpawn.loader.scheduler.run(fogSpawn.Wargroove.waitFrame)
+    fogSpawn.loader.scheduler.drain()
+    fogSpawn.Wargroove.clearCaches()
+    equal(fogSpawn:visible(0,concealed),false,'An ordinary script frame retains deferred sight')
+    fogSpawn.Wargroove.updateFogOfWar()
+    equal(fogSpawn:visible(0,concealed),false,'Explicit refresh waits for the next frame')
+    local fogClone=Game.new(rules,Json.decode(Json.encode(fogSpawn:snapshot())))
+    equal(fogClone:visible(0,concealed),false,'Snapshot preserves published fog until refresh')
+    fogClone.loader.scheduler.run(fogClone.Wargroove.waitFrame)
+    fogClone.loader.scheduler.drain()
+    equal(fogClone.Wargroove.canPlayerSeeTile(0,concealed),true,'Next frame publishes queued fog update after restore')
+    local relocated={x=8,y=0}
+    local fogUnit=fogClone.Wargroove.getUnitById(fogUnitId)
+    fogUnit.pos=relocated
+    fogClone.Wargroove.updateUnit(fogUnit)
+    equal(fogClone:visible(0,concealed),true,'Script relocation retains sight at its previous position')
+    equal(fogClone:visible(0,relocated),false,'Script relocation defers sight at its destination')
+    fogClone.Wargroove.updateFogOfWar()
+    fogClone:advanceFrame()
+    equal(fogClone:visible(0,concealed),false,'Fog refresh removes sight at the previous position')
+    equal(fogClone:visible(0,relocated),true,'Fog refresh adds sight at the new position')
+    fogClone.Wargroove.removeUnit(fogUnitId)
+    equal(fogClone:visible(0,relocated),true,'Script removal retains sight until refresh')
+    fogClone.Wargroove.updateFogOfWar()
+    fogClone:advanceFrame()
+    equal(fogClone:visible(0,relocated),false,'Fog refresh removes sight from the removed unit')
     local ambushState=fixture(true)
     ambushState.units={
         {id=1,unitClassId='soldier',playerId=0,pos={x=2,y=2}},

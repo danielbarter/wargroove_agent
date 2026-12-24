@@ -5,6 +5,7 @@ local Events = require 'wargroove/events'
 local Verb = require 'wargroove/verb'
 local Json = require 'schnitty_ai/sim_json'
 local Catalog = require 'schnitty_ai/sim_catalog'
+local EventState = require 'schnitty_ai/sim_event_state'
 local Capture = {}
 local sequence=0
 local pending=nil
@@ -15,6 +16,8 @@ local classModifiers={}
 local heldItems={}
 local weatherSchedule={}
 local matchResultPending=false
+local pendingRequest=nil
+local eliminatedPlayers={}
 
 local function observeModifier(id,modifier,remove)
     if not modifier then return end
@@ -64,7 +67,7 @@ local function snapshot()
         local victorious=Wargroove.isPlayerVictorious(player)
         state.players[#state.players+1]={id=player,team=Wargroove.getPlayerTeam(player),money=Wargroove.getMoney(player),
             childOf=Wargroove.getPlayerChildOf(player),human=Wargroove.isHuman(player),victorious=victorious,
-            opponents=Wargroove.getNumberOfOpponents(player)}
+            opponents=Wargroove.getNumberOfOpponents(player),eliminated=eliminatedPlayers[player]==true}
         if victorious then
             state.done=true
             if state.winner==nil then state.winner=player end
@@ -96,13 +99,16 @@ local function snapshot()
     end
     for id in pairs(locationIds) do local loc=Wargroove.getLocationById(id); if loc then state.locations[#state.locations+1]=clean(loc) end end
     local units={}
-    for _,id in ipairs(Wargroove.getAllUnitIds()) do
+    local pendingEliminations={}
+    local allIds=Wargroove.getAllUnitIds()
+    for _,id in ipairs(allIds) do
         local unit=Wargroove.getUnitById(id)
         if unit then
             local key=tostring(id)
             if heldItems[key]==nil then observeItem(id,unit.itemId or '',false) end
             units[#units+1]=unit
             state.units[#state.units+1]=clean(unit)
+            if eliminatedPlayers[unit.playerId] and unit.health>0 then pendingEliminations[unit.playerId]=true end
             state.classes[unit.unitClassId]=clean(Wargroove.getUnitClass(unit.unitClassId))
             state.unitClasses[tostring(id)]=clean(unit.unitClass)
             for _,p in ipairs(state.players) do
@@ -111,6 +117,11 @@ local function snapshot()
             if classModifiers[tostring(id)] then state.classModifiers[tostring(id)]=clean(classModifiers[tostring(id)]) end
         end
     end
+    -- Record iteration order separately to diagnose multi-unit death reports.
+    state.nativeUnitOrder=clean(allIds)
+    state.pendingEliminations={}
+    for id in pairs(pendingEliminations) do state.pendingEliminations[#state.pendingEliminations+1]=id end
+    table.sort(state.pendingEliminations)
     table.sort(state.units,function(a,b) return a.id<b.id end)
     for _,a in ipairs(units) do
         if a.health>0 then
@@ -129,7 +140,10 @@ local function snapshot()
     state.items=clean(Wargroove.getMapItemsAtLocation(nil))
     state.gizmos=clean(Wargroove.getGizmosAtLocation(nil))
     state.triggers=clean(Wargroove.getMapTriggers())
-    state.matchState=clean(Events.getMatchState())
+    state.matchState=EventState.normalizeMatchState(clean(Events.getMatchState()))
+    state.pendingEvents=EventState.capture(Events,clean)
+    state.metaUnitClasses={}
+    for _,name in ipairs({'last_death','last_recruit'}) do state.metaUnitClasses[name]=clean(Wargroove.getMetaUnitClass(name)) end
     if Catalog.itemModifiers then state.classModifiersIncludeItems=true end
     return state
 end
@@ -202,10 +216,20 @@ function Capture.init()
         Wargroove[name]=function(player)
             print('SCHNITTY_MATCH_RESULT '..Json.encode({operation=name,player=player,orderId=Wargroove.getOrderId()}))
             local result=original(player)
+            if name=='eliminate' then eliminatedPlayers[player]=true end
             matchResultPending=true
             emit('matchResult',{operation=name,player=player})
             return result
         end
+    end
+    local originalDeath=Wargroove.reportUnitDeath
+    Wargroove.reportUnitDeath=function(id,attackerId,attackerPlayerId,attackerUnitClass)
+        local reported=originalDeath(id,attackerId,attackerPlayerId,attackerUnitClass)
+        if reported then
+            print('SCHNITTY_DEATH_REPORT '..Json.encode({unitId=id,attackerId=attackerId,attackerPlayerId=attackerPlayerId,
+                attackerUnitClass=attackerUnitClass,orderId=Wargroove.getOrderId()}))
+        end
+        return reported
     end
     -- Record which wrapped operations advance the native order counter.
     -- Most mutations leave it untouched, so emit only observed changes.
@@ -214,6 +238,10 @@ function Capture.init()
         local original=Wargroove[name]
         Wargroove[name]=function(...)
             if sequence==0 then return original(...) end
+            if name=='unitAction' then
+                local selectable,_,_,verb=...
+                pendingRequest={selectable=clean(selectable),verb=verb}
+            end
             local before=Wargroove.getOrderId()
             local result=table.pack(original(...))
             local after=Wargroove.getOrderId()
@@ -285,6 +313,12 @@ function Capture.init()
     local originalExecute=Verb.doExecuteEntry
     Verb.doExecuteEntry=function(self,id,verb,isGroove,target,param,path,usesTurn,telegraph)
         pending={unitId=id,verb=verb,targetPos=target,param=param,path=path,pos=path and path[#path],usesTurn=usesTurn,isGroove=isGroove}
+        if pendingRequest and (pendingRequest.verb==verb or verb=='ambushed') then
+            for _,actor in ipairs(pendingRequest.selectable) do
+                if actor==id then pending.scripted=true; pendingRequest=nil; break end
+            end
+        end
+        pending.executingScript=Wargroove.isExecutingScript()
         return originalExecute(self,id,verb,isGroove,target,param,path,usesTurn,telegraph)
     end
     local originalReport=Wargroove.reportVerbUsed
@@ -298,7 +332,10 @@ function Capture.init()
     Events.doCheckEvents=function(state)
         if state=='startOfMatch' then
             lastReported=nil; catalogEmitted=false; weatherSchedule={}; classModifiers={}; heldItems={}
+            matchResultPending=false; pendingRequest=nil
+            eliminatedPlayers={}
         end
+        if state=='startOfTurn' or state=='endOfTurn' then pendingRequest=nil end
         if state=='startOfTurn' and not catalogEmitted then
             emitCatalog()
             catalogEmitted=true

@@ -110,13 +110,14 @@ local function create(game)
     api.isHuman = function(id) return game.players[id] and game.players[id].human == true or false end
     api.isConquestMode = function() return false end
     api.isLocalPlayer = function() return true end
-    api.isExecutingScript = function() return game.inAction == true end
+    api.isExecutingScript = function() return game.executingScript == true end
     api.isPlayerVictorious = function(id) return game.players[id] and game.players[id].victorious == true or false end
     api.canPlayerSeeTile = function(id,pos) return game:visible(id,pos) end
     -- Native unit visibility is separate from fog tile visibility. Reference
     -- queries return true for ordinary map units on concealed tiles.
     api.canPlayerSeeUnit = function(id,unitId) local u=game.units[unitId]; return u~=nil and not u.inTransport end
     api.canCurrentlySeeTile = function(pos) return game:visible(game.currentPlayer,pos) end
+    api.updateFogOfWar = function() if game.fog then game.fogRefreshPending=true end end
     api.canPlayerRecruit = function(id,class) return not player(id).eliminated and rules:class(class).isRecruitable end
     api.getWeaponDamage = function(weaponId, attackerId, defenderId)
         return game:weaponDamage(weaponId,unit(attackerId),unit(defenderId),false)

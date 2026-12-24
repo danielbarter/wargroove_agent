@@ -150,8 +150,10 @@ def stage(destination, names):
         (lua / 'schnitty_ai/sim_catalog.lua').write_text('return ' + lua_literal(catalog) + '\n')
         shutil.copyfile(REPO / 'simulator/capture.lua', lua / 'initialized/simulator_trace.lua')
         shutil.copyfile(REPO / 'simulator/json.lua', lua / 'schnitty_ai/sim_json.lua')
+        shutil.copyfile(REPO / 'simulator/event_state.lua', lua / 'schnitty_ai/sim_event_state.lua')
         probe_suite = os.environ.get('SCHNITTY_PROBE')
-        if probe_suite in ('1', 'displacement', 'manual', 'queries', 'items', 'victory', 'victory_hq', 'victory_script'):
+        if probe_suite in ('1', 'displacement', 'manual', 'queries', 'items', 'fog_refresh', 'income',
+                           'victory', 'victory_hq', 'victory_script', 'victory_team'):
             shutil.copyfile(REPO / 'simulator/probe.lua', lua / 'initialized/simulator_probe.lua')
             (lua / 'schnitty_ai/sim_probe_suite.lua').write_text('return ' + lua_literal(probe_suite) + '\n')
     agent_names = ', '.join(meta['name'] for meta, _ in selected)

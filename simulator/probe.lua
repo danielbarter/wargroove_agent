@@ -108,6 +108,77 @@ local function ambush(player)
     error('No empty concealed forest ambush pair')
 end
 
+local function fogRefresh(player)
+    local size=Wargroove.getMapSize()
+    local pos
+    for y=2,size.y-3 do
+        for x=2,size.x-3 do
+            local candidate={x=x,y=y}
+            if Wargroove.getTerrainNameAt(candidate)=='plains' and empty('soldier',candidate)
+                and not Wargroove.canAIPlayerSeeTile(player,candidate) then
+                pos=candidate
+                break
+            end
+        end
+        if pos then break end
+    end
+    assert(pos,'Fog probe needs an unseen plains tile')
+    local function observe(phase,id,destination)
+        local ai,human={},{}
+        for y=0,size.y-1 do
+            for x=0,size.x-1 do
+                local tile={x=x,y=y}
+                ai[#ai+1]=Wargroove.canAIPlayerSeeTile(player,tile)
+                human[#human+1]=Wargroove.canPlayerSeeTile(player,tile)
+            end
+        end
+        print('SCHNITTY_NATIVE_QUERY '..Json.encode({case='fogRefresh',phase=phase,player=player,pos=pos,unitId=id,
+            destination=destination,ai=ai,human=human}))
+    end
+    observe('beforeSpawn')
+    local id=Wargroove.spawnUnit(player,pos,'soldier',false)
+    observe('afterSpawn',id)
+    Wargroove.waitFrame()
+    Wargroove.clearCaches()
+    observe('afterFrame',id)
+    Wargroove.refreshObstacles()
+    observe('afterObstacles',id)
+    Wargroove.updateFogOfWar()
+    observe('afterRefresh',id)
+    Wargroove.waitFrame()
+    observe('afterRefreshFrame',id)
+    local destination
+    for y=size.y-3,2,-1 do
+        for x=size.x-3,2,-1 do
+            local candidate={x=x,y=y}
+            if Wargroove.getTerrainNameAt(candidate)=='plains' and empty('soldier',candidate)
+                and not Wargroove.canAIPlayerSeeTile(player,candidate) then
+                destination=candidate
+                break
+            end
+        end
+        if destination then break end
+    end
+    assert(destination,'Fog probe needs a second unseen plains tile')
+    local unit=Wargroove.getUnitById(id)
+    destination.facing=unit.pos.facing
+    unit.pos=destination
+    Wargroove.updateUnit(unit)
+    observe('afterMove',id,destination)
+    Wargroove.waitFrame()
+    observe('afterMoveFrame',id)
+    Wargroove.updateFogOfWar()
+    Wargroove.waitFrame()
+    observe('afterMoveRefresh',id)
+    Wargroove.removeUnit(id)
+    observe('afterRemove',id)
+    Wargroove.waitFrame()
+    observe('afterRemoveFrame',id)
+    Wargroove.updateFogOfWar()
+    Wargroove.waitFrame()
+    observe('afterRemoveRefresh',id)
+end
+
 local function findLayout(layout)
     local size=Wargroove.getMapSize()
     for y=1,size.y-2 do
@@ -323,9 +394,26 @@ local function itemDrop()
     local unit=assert(Wargroove.getUnitById(itemHolder))
     print('SCHNITTY_PROBE_MANUAL_DROP '..Json.encode({unitId=unit.id,pos=unit.pos,itemId=unit.itemId}))
 end
-local function terminalCombat(player,unitClass)
+
+local function incomeModifiers(player)
+    local ids={}
+    for _,unit in ipairs(Wargroove.getAllUnitsForPlayer(player,false)) do
+        local producesIncome=unit.unitClassId=='hq' or unit.unitClassId=='city' or unit.unitClassId=='water_city'
+        local noIncome=unit.unitClass.isCommander or unit.unitClassId=='barracks'
+        if (player==0 and noIncome) or (player~=0 and producesIncome) then
+            Wargroove.pushUnitClassModifier(unit.id,'thiefs_hand')
+            ids[#ids+1]=unit.id
+            if #ids==2 then break end
+        end
+    end
+    assert(#ids==2,'Income probe needs two units of the selected kind')
+    print('SCHNITTY_PROBE_INCOME '..Json.encode({player=player,units=ids}))
+end
+
+local function terminalCombat(player,unitClass,opponent)
+    opponent=opponent or 1-player
     local victim
-    for _,unit in ipairs(Wargroove.getAllUnitsForPlayer(1-player,false)) do
+    for _,unit in ipairs(Wargroove.getAllUnitsForPlayer(opponent,false)) do
         if (unitClass=='commander' and unit.unitClass.isCommander) or unit.unitClassId==unitClass then
             victim=unit
             break
@@ -340,27 +428,44 @@ local function terminalCombat(player,unitClass)
     assert(origin,'No adjacent attacker position')
     local attacker=spawn(player,'soldier',origin,100)
     local a,b=findPair('soldier','drone',1)
-    spawn(1-player,'soldier',a,80)
-    spawn(1-player,'drone',b,100)
+    spawn(opponent,'soldier',a,80)
+    spawn(opponent,'drone',b,100)
     Wargroove.clearCaches()
     victim=assert(Wargroove.getUnitById(victim.id))
     victim.health=1
     Wargroove.updateUnit(victim)
     Wargroove.clearCaches()
-    if suite=='victory_script' then
+    if suite=='victory_script' or suite=='victory_team' then
         action('terminal '..unitClass..' attack',attacker,'attack',origin,victim.pos)
     else
         print('SCHNITTY_PROBE_MANUAL_TERMINAL '..Json.encode({actor=attacker,origin=origin,target=victim.id,pos=victim.pos}))
     end
 end
+local function teamCombat(player)
+    for opponent=0,Wargroove.getNumPlayers(true)-1 do
+        if Wargroove.areEnemies(player,opponent) then
+            for _,unit in ipairs(Wargroove.getAllUnitsForPlayer(opponent,false)) do
+                if unit.health>0 and unit.unitClass.isCommander then
+                    terminalCombat(player,'commander',opponent)
+                    return
+                end
+            end
+        end
+    end
+    error('No opposing commander for team probe')
+end
 local cases=({displacement=displacementCases,manual={prepareCommander,prepareCommander},
     queries={querySetup,queryTurn,queryTurn,queryTurn,queryTurn,queryTurn},
+    fog_refresh={fogRefresh},
+    income={incomeModifiers,incomeModifiers},
     items={itemPickup,itemConsume,itemDrop},victory={function(player) terminalCombat(player,'commander') end},
     victory_hq={function(player) terminalCombat(player,'hq') end},
+    victory_team={teamCombat,teamCombat},
     victory_script={function(player) terminalCombat(player,'commander') end}})[suite] or basicCases
 
 function Probe.init()
     local original=Events.doCheckEvents
+    local probeTeam
     Events.doCheckEvents=function(state)
         original(state)
         if state~='startOfTurn' then return end
@@ -368,6 +473,11 @@ function Probe.init()
         local turn=Wargroove.getTurnNumber()..':'..player
         if turn==lastTurn then return end
         lastTurn=turn
+        if suite=='victory_team' then
+            local team=Wargroove.getPlayerTeam(player)
+            probeTeam=probeTeam or team
+            if team~=probeTeam then return end
+        end
         caseIndex=caseIndex+1
         if caseIndex>#cases then
             if caseIndex==#cases+1 then print('SCHNITTY_PROBE_FINISHED') end

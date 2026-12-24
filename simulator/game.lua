@@ -3,6 +3,7 @@ local createNative = require 'simulator.native'
 local createLoader = require 'simulator.loader'
 local Visibility = require 'simulator.visibility'
 local Random = require 'simulator.random'
+local EventState = require 'simulator.event_state'
 local Game = {}
 Game.__index = Game
 
@@ -21,11 +22,13 @@ function Game.new(rules, snapshot, options)
         triggers=Util.copy(snapshot.triggers or {}),playerCounters=Util.copy(snapshot.playerCounters or {}),turn=snapshot.turn or 1,currentPlayer=snapshot.currentPlayer or 0,
         seed=snapshot.seed or 1,rngEnabled=snapshot.rngEnabled==true,weather=snapshot.weather or 'sunny',fog=snapshot.fog==true,
         networkVersion=snapshot.networkVersion or '',biome=snapshot.biome or '',killRewardMultiplier=snapshot.killRewardMultiplier or 0,
+        incomePercent=snapshot.incomePercent or 100,
         geometry=Util.copy(snapshot.geometry),visibilityCache={},observedDamage=Util.copy(snapshot.weaponDamage or {}),oracleDamage=options.oracleDamage==true,
-        classModifiers={},weatherSchedule={},
+        classModifiers={},weatherSchedule={},pendingEliminations={},pendingSightUnits={},fogRefreshPending=snapshot.fogRefreshPending==true,
         nextId=snapshot.nextId or 1,orderId=snapshot.orderId or -1,done=snapshot.done==true,winner=snapshot.winner,
-        actionCount=0,rejected=0,trace=options.trace,ready=false,processingDeaths={}},Game)
+        actionCount=0,rejected=0,trace=options.trace,observeResult=options.observeResult,ready=false,processingDeaths={}},Game)
     assert(#self.terrain==self.width*self.height,'Terrain dimensions do not match snapshot')
+    assert(type(self.incomePercent)=='number' and self.incomePercent>=0 and self.incomePercent%1==0,'Invalid income percentage')
     if self.geometry then
         assert(self.geometry.width==self.width and self.geometry.height==self.height,'Geometry dimensions do not match snapshot')
         local bounds={left=self.width,top=self.height,right=-1,bottom=-1}
@@ -41,7 +44,9 @@ function Game.new(rules, snapshot, options)
     end
     for _, p in ipairs(snapshot.players) do
         local player=Util.copy(p); player.team=player.team or player.id; player.childOf=player.childOf or -1
-        player.money=player.money or 0; self.players[player.id]=player; self.playerOrder[#self.playerOrder+1]=player.id
+        player.money=player.money or 0; player.eliminated=player.eliminated==true
+        player.opponents=nil
+        self.players[player.id]=player; self.playerOrder[#self.playerOrder+1]=player.id
     end
     table.sort(self.playerOrder)
     for id,modifiers in pairs(snapshot.classModifiers or {}) do self.classModifiers[tonumber(id)]=Util.copy(modifiers) end
@@ -67,11 +72,29 @@ function Game.new(rules, snapshot, options)
         self.items[data.itemId]=data
         self.nextId=math.max(self.nextId,data.itemId+1)
     end
+    if snapshot.pendingEliminations then
+        for _,id in ipairs(snapshot.pendingEliminations) do self.pendingEliminations[id]=true end
+    else
+        for _,unit in pairs(self.units) do
+            if self.players[unit.playerId] and self.players[unit.playerId].eliminated and unit.health>0 then
+                self.pendingEliminations[unit.playerId]=true
+            end
+        end
+    end
     for _, item in ipairs(snapshot.gizmos or {}) do self.gizmos[Util.key(item.pos,self.width)]=Util.copy(item) end
     for _, location in ipairs(snapshot.locations or {}) do self.locations[location.id]=Util.copy(location) end
+    if self.fog and snapshot.fogCache then
+        self.deferredVisibility={}
+        for player,tiles in pairs(snapshot.fogCache) do
+            local visible={}
+            for key,value in ipairs(tiles) do if value then visible[key]=true end end
+            self.deferredVisibility[tonumber(player)]=visible
+        end
+    end
+    for _,id in ipairs(snapshot.pendingSightUnits or {}) do self.pendingSightUnits[id]=true end
     self:reindex()
     self.api=createNative(self)
-    self.loader=createLoader(rules.directory .. '/lua',self.api,options.logger)
+    self.loader=createLoader(rules.directory .. '/lua',self.api,options.logger,function() self:advanceFrame() end)
     self.Wargroove=self.loader.require('wargroove/wargroove')
     self.Combat=self.loader.require('wargroove/combat')
     self.Events=self.loader.require('wargroove/events')
@@ -79,7 +102,11 @@ function Game.new(rules, snapshot, options)
     self.Wargroove.setTurnInfo(self.turn,self.currentPlayer)
     self.Wargroove.setDifficulty(snapshot.damageMultiplier or 1)
     self.Wargroove.clearCaches()
-    self.Events.startSession(Util.copy(snapshot.matchState or emptyMatchState))
+    local matchState=Util.copy(snapshot.matchState or emptyMatchState)
+    self.rosterCounters=EventState.takeRosterCounters(matchState)
+    self.Events.startSession(matchState)
+    EventState.restore(self.Events,snapshot.pendingEvents,Util.copy)
+    for name,class in pairs(snapshot.metaUnitClasses or {}) do self.Wargroove.setMetaUnitClass(name,Util.copy(class)) end
     return self
 end
 
@@ -151,7 +178,7 @@ function Game:reindex(updatedId)
     end
 end
 
-function Game:commit(unit)
+function Game:commit(unit,engineMovement)
     local raw=Util.copy(unit)
     raw.unitClass=nil; raw.hasBeenKilled=nil; raw.verbUsed=nil; raw.interactionUsed=nil
     raw.pos=Util.position(raw.pos)
@@ -161,6 +188,11 @@ function Game:commit(unit)
     -- The native unit retains its previous death attribution on nonlethal
     -- updates, including heals and recaptures of neutralized buildings.
     local previous=self.units[raw.id]
+    if self.fog and previous and not engineMovement and (not Util.same(previous.pos,raw.pos)
+        or previous.playerId~=raw.playerId or previous.unitClassId~=raw.unitClassId
+        or previous.inTransport~=raw.inTransport or (previous.health>0)~=(raw.health>0)) then
+        self:deferVisibility()
+    end
     if previous and raw.health>0 then
         raw.attackerId=previous.attackerId
         raw.attackerPlayerId=previous.attackerPlayerId
@@ -181,10 +213,19 @@ function Game:spawn(owner,pos,classId,spent,state,faction,skin,facing)
     local unit=Util.copy(rawUnitDefaults)
     for key,value in pairs(data) do unit[key]=Util.copy(value) end
     self:initializeUnit(unit,data)
+    if self.fog and owner>=0 and self:inBounds(unit.pos) then
+        self:deferVisibility()
+        self.pendingSightUnits[id]=true
+    end
     self.units[id]=unit; self:reindex(); return id
 end
 
 function Game:remove(id)
+    local unit=self.units[id]
+    if self.fog and unit and unit.health>0 and unit.playerId>=0 and self:inBounds(unit.pos) then
+        self:deferVisibility()
+    end
+    self.pendingSightUnits[id]=nil
     self.units[id]=nil; self.classModifiers[id]=nil; self:reindex()
 end
 
@@ -231,15 +272,39 @@ function Game:enemies(a,b)
     return a>=0 and b>=0 and not self:allies(a,b)
 end
 
+function Game:visibilityFor(player)
+    if self.actionVisibility and self.actionVisibility[player] then return self.actionVisibility[player] end
+    if self.deferredVisibility and self.deferredVisibility[player] then return self.deferredVisibility[player] end
+    if not self.visibilityCache[player] then self.visibilityCache[player]=Visibility.forPlayer(self,player) end
+    return self.visibilityCache[player]
+end
+
+function Game:deferVisibility()
+    if self.deferredVisibility then return end
+    local visible={}
+    for _,player in ipairs(self.playerOrder) do visible[player]=Util.copy(self:visibilityFor(player)) end
+    self.deferredVisibility=visible
+end
+
+function Game:refreshVisibility()
+    self.fogRefreshPending=false
+    self.pendingSightUnits={}
+    self.deferredVisibility=nil
+    self.visibilityCache={}
+    if self.actionVisibility then
+        for _,player in ipairs(self.playerOrder) do self.actionVisibility[player]=Visibility.forPlayer(self,player) end
+    end
+end
+
+function Game:advanceFrame()
+    if self.fogRefreshPending then self:refreshVisibility() end
+end
+
 function Game:visible(player,pos)
     if not self:inBounds(pos) then return false end
     if not self.fog then return true end
     if player < 0 then player=self.currentPlayer end
-    if self.actionVisibility and self.actionVisibility[player] then
-        return self.actionVisibility[player][Util.key(pos,self.width)]==true
-    end
-    if not self.visibilityCache[player] then self.visibilityCache[player]=Visibility.forPlayer(self,player) end
-    return self.visibilityCache[player][Util.key(pos,self.width)]==true
+    return self:visibilityFor(player)[Util.key(pos,self.width)]==true
 end
 
 function Game:movementCost(classId,pos,unit)
@@ -384,40 +449,89 @@ end
 
 function Game:giveVictory(id)
     self.done=true
-    self.winner=self.winner or id
+    self.winner=math.min(self.winner or id,id)
     self.players[id].victorious=true
     if self.observeResult then self.observeResult('giveVictory',id,self:snapshot(true)) end
 end
 
 function Game:eliminate(id)
-    if self.players[id] then self.players[id].eliminated=true end
+    if self.players[id] and not self.players[id].eliminated then
+        self.players[id].eliminated=true
+        for _,unit in pairs(self.units) do
+            if unit.playerId==id and unit.health>0 then self.pendingEliminations[id]=true; break end
+        end
+    end
     local alive={}
     for _, p in ipairs(self.playerOrder) do if not self.players[p].eliminated then alive[#alive+1]=p end end
     if self.observeResult then self.observeResult('eliminate',id,self:snapshot(true)) end
     if #self.triggers==0 and #alive==1 then self:giveVictory(alive[1]) end
 end
 
+function Game:cleanupEliminations(observeSettled)
+    while not self.done and next(self.pendingEliminations) do
+        local pending=self.pendingEliminations
+        self.pendingEliminations={}
+        local any=false
+        for _,unit in pairs(self.units) do
+            if pending[unit.playerId] then
+                unit.health=0
+                unit.killedByLosing=true
+                any=true
+            end
+        end
+        if any then
+            self.Wargroove.clearCaches()
+            self:processDeaths()
+            self.Wargroove.clearCaches()
+            if observeSettled then observeSettled(self:snapshot(true)) end
+            self:checkEvents('endOfUnitTurn')
+        end
+    end
+end
+
 function Game:processDeaths()
+    local queued={}
+    local function report(unit)
+        if self:inBounds(unit.pos) then
+            self.Wargroove.reportUnitDeath(unit.id,unit.attackerId,unit.attackerPlayerId,unit.attackerUnitClass)
+        end
+    end
+    local function execute(id)
+        local unit=self.units[id]
+        if not unit then return end
+        local verbId=self.rules:class(unit.unitClassId).deathVerbId or 'default_death'
+        local verb=self:verb(verbId)
+        verb:executeEntry(id,verbId,Util.copy(unit.pos),tostring(unit.attackerId),{},true,false)
+        self.loader.scheduler.drain()
+    end
     for _, id in ipairs(Util.sortedKeys(self.units)) do
         local u=self.units[id]
         if u and u.health<=0 and not self.processingDeaths[id] then
             self.processingDeaths[id]=true
             local class=self.rules:class(u.unitClassId)
-            if self:inBounds(u.pos) then
-                self.Wargroove.reportUnitDeath(id,u.attackerId,u.attackerPlayerId,u.attackerUnitClass)
-            end
             if class.isNeutraliseable then
+                report(u)
                 u.playerId=-1; u.health=class.maxHealth
+                self.processingDeaths[id]=nil
             else
-                local verbId=class.deathVerbId or 'default_death'
-                local verb=self:verb(verbId)
-                verb:executeEntry(id,verbId,Util.copy(u.pos),tostring(u.attackerId),{},true,false)
-                self.loader.scheduler.drain()
-                if #self.triggers==0 and (class.isCommander or class.isHQ) then self:eliminate(u.playerId) end
-                self:remove(id)
+                queued[#queued+1]=id
+                if #queued==1 then execute(id) end
             end
-            self.processingDeaths[id]=nil
         end
+    end
+    -- Further death scripts run in reverse queue order while dead entities
+    -- remain queryable. The native engine then reports and removes them.
+    for index=#queued,2,-1 do execute(queued[index]) end
+    for index=#queued,1,-1 do
+        local id=queued[index]
+        local unit=self.units[id]
+        if unit then
+            local class=self.rules:class(unit.unitClassId)
+            report(unit)
+            if #self.triggers==0 and (class.isCommander or class.isHQ) then self:eliminate(unit.playerId) end
+            self:remove(id)
+        end
+        self.processingDeaths[id]=nil
     end
     self:reindex()
 end
@@ -562,7 +676,7 @@ function Game:ambushOrder(action,validated)
             for j=1,lastSafe do shortened[j]=Util.copy(path[j]) end
             local destination=shortened[#shortened]
             return {unitId=unit.id,verb='ambushed',pos=destination,targetPos=destination,param='ok',path=shortened,usesTurn=true,
-                requestedOrder=Util.copy(action)}
+                scripted=action.scripted,executingScript=action.executingScript,requestedOrder=Util.copy(action)}
         end
         if not occupant and self:canStandAt(unit.unitClassId,pos) then lastSafe=i end
     end
@@ -607,7 +721,8 @@ function Game:prepareAction(action,choose)
     end
     planning.selection=selection
     local thread=coroutine.create(function() return verb:preExecute(actor,target,param,action.pos) end)
-    for _=1,10000 do
+    for frame=1,10000 do
+        if frame>1 then planning:advanceFrame() end
         local ok,shouldExecute,executionParam=coroutine.resume(thread,1000)
         if not ok then error(shouldExecute,0) end
         if coroutine.status(thread)=='dead' then
@@ -632,6 +747,9 @@ function Game:apply(action,observeSettled,internal)
     end
     if self.trace then self.trace('before',action,self:snapshot(true)) end
     self.inAction=true
+    local previousScript=self.executingScript
+    self.executingScript=action.executingScript
+    if self.executingScript==nil then self.executingScript=action.scripted==true end
     local W=self.Wargroove
     local id=action.unitId
     local usesTurn=action.usesTurn~=false
@@ -639,10 +757,11 @@ function Game:apply(action,observeSettled,internal)
     -- destination positions. Ownership and spawns refresh on the next frame.
     local previousVisibility=self.actionVisibility
     if self.fog then
-        self.actionVisibility={}
+        local visible={}
         for _,player in ipairs(self.playerOrder) do
-            self.actionVisibility[player]=Visibility.forPlayer(self,player)
+            visible[player]=Util.copy(self:visibilityFor(player))
         end
+        self.actionVisibility=visible
     end
     W:doPreVerb(id,action.verb,validated.targetPos,action.param or '',validated.path)
     self.loader.scheduler.drain()
@@ -655,11 +774,11 @@ function Game:apply(action,observeSettled,internal)
         local last,previous=path[#path],path[#path-1]
         local facing=last.x>previous.x and 1 or last.x<previous.x and 3 or last.y>previous.y and 2 or 0
         actor.pos={x=last.x,y=last.y,facing=facing}
-        W.updateUnit(actor)
-        if self.actionVisibility then
+        self:commit(actor,true)
+        if self.actionVisibility and not self.pendingSightUnits[id] then
             for _,player in ipairs(self.playerOrder) do
-                for key in pairs(Visibility.forPlayer(self,player)) do
-                    self.actionVisibility[player][key]=true
+                if self:allies(player,actor.playerId) then
+                    Visibility.addUnit(self,actor,self.actionVisibility[player])
                 end
             end
         end
@@ -672,10 +791,14 @@ function Game:apply(action,observeSettled,internal)
     for _,unit in pairs(self.units) do unit.startPos=Util.position(unit.pos) end
     W.clearCaches()
     self.inAction=false; self.actionCount=self.actionCount+1
+    self.executingScript=previousScript
     if observeSettled then observeSettled(self:snapshot(true)) end
-    self:checkEvents('endOfUnitTurn')
+    if not action.scripted then
+        self:checkEvents('endOfUnitTurn')
+        self:cleanupEliminations()
+    end
     self.actionVisibility=previousVisibility
-    self.visibilityCache={}
+    if not action.scripted and not previousVisibility then self:refreshVisibility() end
     if self.trace then self.trace('after',action,self:snapshot(true)) end
     return true
 end
@@ -686,7 +809,7 @@ function Game:requestAction(selectable,destinations,targets,verb,usesTurn,ignore
         for _, pos in ipairs(destinations) do
             for _, target in ipairs(targets) do
                 local ok=self:apply({unitId=id,pos=pos,targetPos=target or nil,verb=verb,param=param or '',usesTurn=usesTurn,
-                    ignoreRange=ignoreRange,ignoreTerrainSpeed=ignoreSpeed})
+                    ignoreRange=ignoreRange,ignoreTerrainSpeed=ignoreSpeed,scripted=true})
                 if ok then return true end
             end
         end
@@ -793,8 +916,11 @@ function Game:legalActions(choose,allowedVerbs)
     return result
 end
 
-function Game:finishTurn()
+function Game:finishTurn(orderAlreadyCounted,observeStart)
     if self.done then return end
+    -- The native end-of-turn callback observes the submitted turn order's ID.
+    -- Replay can start at that callback with the increment already recorded.
+    if not orderAlreadyCounted then self.orderId=self.orderId+1 end
     if self.trace then self.trace('endOfTurn',nil,self:snapshot(true)) end
     local W=self.Wargroove
     for _, id in ipairs(Util.sortedKeys(self.units)) do
@@ -817,7 +943,13 @@ function Game:finishTurn()
     end
     for _, id in ipairs(self.playerOrder) do if not self.players[id].eliminated then self.currentPlayer=id; break end end
     ::startTurn::
+    self:startTurn(observeStart)
+end
+
+function Game:startTurn(observeStart)
+    local W=self.Wargroove
     local player=self.players[self.currentPlayer]
+    local income=0
     for _, id in ipairs(Util.sortedKeys(self.units)) do
         local u=self.units[id]
         u.hadTurn=false
@@ -825,9 +957,13 @@ function Game:finishTurn()
         if u.playerId==self.currentPlayer then
             local class=self:unitClass(u)
             u.health=math.min(class.maxHealth,u.health+(class.regeneration or 0))
-            player.money=player.money+(class.income or 0)
+            local baseIncome=self.rules:class(u.unitClassId).income or 0
+            local modifier=(class.income or 0)-baseIncome
+            local scaled=math.floor(baseIncome*self.incomePercent/100)
+            income=income+math.max(0,scaled+modifier)
         end
     end
+    player.money=player.money+income
     W.setTurnInfo(self.turn,self.currentPlayer); W.clearCaches()
     for _, id in ipairs(Util.sortedKeys(self.units)) do
         if self.units[id].playerId==self.currentPlayer then
@@ -837,9 +973,17 @@ function Game:finishTurn()
     end
     self.loader.scheduler.drain()
     self:processDeaths()
-    self.visibilityCache={}
-    self:checkEvents('startOfTurn')
+    self:refreshVisibility()
+    if observeStart then observeStart(self:snapshot(true)) end
     if self.trace then self.trace('startOfTurn',nil,self:snapshot(true)) end
+    self:checkEvents('startOfTurn')
+    self:cleanupEliminations()
+end
+
+function Game:beginMatch(observeStart,rosterCounters)
+    self:checkEvents('startOfMatch')
+    if rosterCounters then self.rosterCounters=Util.copy(rosterCounters) end
+    if not self.done then self:startTurn(observeStart) end
 end
 
 function Game:playAgent(directory)
@@ -850,6 +994,7 @@ function Game:playAgent(directory)
         local ok,err=coroutine.resume(thread,1000)
         if not ok then error(err,0) end
         count=count+1; if count>100000 then error('Agent yielded too many times') end
+        if coroutine.status(thread)~='dead' then self:advanceFrame() end
     end
 end
 
@@ -860,18 +1005,38 @@ function Game:snapshot(detailed)
     for _, id in ipairs(Util.sortedKeys(self.items)) do items[#items+1]=Util.copy(self.items[id]) end
     for _, key in ipairs(Util.sortedKeys(self.gizmos)) do gizmos[#gizmos+1]=Util.copy(self.gizmos[key]) end
     for _, id in ipairs(Util.sortedKeys(self.locations)) do locations[#locations+1]=Util.copy(self.locations[id]) end
+    local matchState=self.Events.getMatchState()
+    for _,counter in ipairs(self.rosterCounters) do matchState.mapCounters[#matchState.mapCounters+1]=Util.copy(counter) end
     local snapshot={width=self.width,height=self.height,terrain=Util.copy(self.terrain),units=units,players=players,items=items,gizmos=gizmos,locations=locations,
         turn=self.turn,currentPlayer=self.currentPlayer,seed=self.seed,rngEnabled=self.rngEnabled,fog=self.fog,weather=self.weather,
-        killRewardMultiplier=self.killRewardMultiplier,blessings=Util.copy(self.blessings),playerCounters=Util.copy(self.playerCounters),
+        killRewardMultiplier=self.killRewardMultiplier,incomePercent=self.incomePercent,blessings=Util.copy(self.blessings),playerCounters=Util.copy(self.playerCounters),
         metaLocations=Util.copy(self.metaLocations),damageMultiplier=self.Wargroove.getDamageMultiplier(),
         geometry=Util.copy(self.geometry),networkVersion=self.networkVersion,biome=self.biome,
-        done=self.done,winner=self.winner,nextId=self.nextId,orderId=self.orderId,matchState=self.Events.getMatchState(),triggers=Util.copy(self.triggers)}
+        done=self.done,winner=self.winner,nextId=self.nextId,orderId=self.orderId,matchState=EventState.normalizeMatchState(matchState),triggers=Util.copy(self.triggers)}
+    snapshot.pendingEvents=EventState.capture(self.Events,Util.copy)
+    snapshot.pendingEliminations=Util.sortedKeys(self.pendingEliminations)
+    local publishedVisibility=self.actionVisibility or self.deferredVisibility
+    if publishedVisibility then
+        snapshot.fogCache={}
+        for player,visible in pairs(publishedVisibility) do
+            local tiles={}
+            for key=1,self.width*self.height do tiles[key]=visible[key]==true end
+            snapshot.fogCache[tostring(player)]=tiles
+        end
+        snapshot.pendingSightUnits=Util.sortedKeys(self.pendingSightUnits)
+    end
+    if self.fogRefreshPending then snapshot.fogRefreshPending=true end
+    snapshot.metaUnitClasses={}
+    for _,name in ipairs({'last_death','last_recruit'}) do
+        snapshot.metaUnitClasses[name]=Util.copy(self.Wargroove.getMetaUnitClass(name))
+    end
     snapshot.classModifiers={}
     for id,modifiers in pairs(self.classModifiers) do snapshot.classModifiers[tostring(id)]=Util.copy(modifiers) end
     snapshot.classModifiersIncludeItems=true
     snapshot.weatherSchedule={}
     for turn,weather in pairs(self.weatherSchedule) do snapshot.weatherSchedule[tostring(turn)]=weather end
     if detailed then
+        snapshot.nativeUnitOrder=self.api.getAllUnits()
         for _,player in ipairs(players) do player.opponents=self.api.getNumberOfOpponents(player.id) end
         snapshot.terrainDefence={}
         snapshot.skyDefence={}

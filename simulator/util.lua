@@ -49,7 +49,7 @@ end
 
 -- The only legal action scheduler clock in this headless runtime. It drains
 -- the game's existing resumable Lua callbacks without wall-clock delays.
-function Util.resumable()
+function Util.resumable(advanceFrame)
     local stack = {}
     local module = {}
     local activeFloor = 0
@@ -73,6 +73,7 @@ function Util.resumable()
         local index=#stack
         assert(index>activeFloor,'No suspended action')
         local thread=table.remove(stack,index)
+        if advanceFrame then advanceFrame() end
         return resume(thread,index,time)
     end
     function module.drain()

@@ -36,23 +36,28 @@ are local generated inputs and are excluded from the repository.
 | --- | --- |
 | Brightfall Plains, Vanguard vs built-in AI | 48 completed orders, nine turn changes, and recorded base-damage queries matched. The test process closed during the final action, so the incomplete observation is reported separately. |
 | Brimouth Channel, local human controls | Six orders and four turn changes matched, including recruiting a wagon, loading a commander, regeneration in transport, and unloading. |
+| Local match income | Opening payments and three subsequent turns matched at both 60% and 330%. The match percentage scales base income before flat unit-class modifiers apply. A unit with negative adjusted income contributes zero. |
 | Backwaters, fog enabled | The initial visibility of both players and native standability, movement compatibility, terrain cost and impassability queries for 900 tiles matched. |
-| Backwaters, fog enabled, native movement and recruitment | The capture and recruitment transitions matched, including 27,000 geometry checks and both tile and unit visibility queries. The engine retains origin and destination visibility through a moving verb, then evaluates spawned units' sight on the following frame. |
-| Controlled fog ambush | Requested movement into an unseen forest occupant produces the original ambush verb, stops on the preceding tile, spends the turn, resets facing and sets the expected flag. The probe still differs in the native order counter and visibility of the units spawned by the test script. |
+| Backwaters, fog enabled, native movement and recruitment | The capture and recruitment transitions matched, including 27,000 geometry checks and both tile and unit visibility queries. The engine retains origin and destination visibility through a moving verb. Newly recruited sight appears after the action settles. |
+| Fog refresh after scripted mutations | 21,600 tile queries across both visibility APIs matched on Backwaters. Scripted spawn, relocation and removal retained the published mask. An explicit `updateFogOfWar()` published the changes on the next frame. Clearing Lua caches and refreshing obstacles left the mask intact. |
+| Controlled fog ambush | Requested movement into an unseen forest occupant produces the original ambush verb, stops on the preceding tile, spends the turn, resets facing and sets the expected flag. The replay preserves the captured fog mask and pending sight from the scripted spawns. The known difference is the order counter at the first cache-clear snapshot. |
 | Native metadata catalog | All 131 class tables, 26 groove definitions and 19 terrain definitions were queried. The exported bundle can use the native metadata, including four groove cost arrays that differ from the modpacker configuration. |
 | Controlled native probes | A lethal infantry attack, its automatic death verb and ranged combat against an air unit matched. |
 | Controlled healing, summoning and reinforcement | Both Mercia groove tiers, Valder's spawning and skeleton buff, and reinforcement matched the captured tactical changes. Three orders still differ by one in the native order counter. The latter is compared explicitly by replay. |
 | Manual tier-two grooves | Human-selected tier-two healing, summoning and the intervening turn transition matched every compared field, including the order counter. |
 | Controlled tornado displacement | Tier-one teleportation matched all compared fields. Both tier-two cases matched the unit, health, destination, collision damage and turn updates. Scripted tier-two calls each differ by one in the order counter. The neutral structure beside the collision site retained its full health in the native game. |
-| Equipment and consumables | 40 item definitions were queried. Seventy direct equipment query comparisons matched, including stacked class modifiers, passive and weapon damage, counterattack restrictions and ranged damage reduction. Both pickup actions matched tactical state changes and damage queries; each scripted pickup differs by one in the order counter. The native engine rejected a forced ordinary drop order, and the human action menu offered only attack and wait. The direct Lua drop API produced a new shared item ID. |
+| Equipment and consumables | 40 item definitions were queried. Seventy direct equipment query comparisons matched, including stacked class modifiers, passive and weapon damage, counterattack restrictions and ranged damage reduction. The pickup actions matched tactical state changes and damage queries. A scripted equipment pickup followed by a delayed end-turn command also matched the next-turn state and order counter. Its first cache-clear snapshot occurs after the turn order was submitted. The native engine rejected a forced ordinary drop order, and the human action menu offered only attack and wait. The direct Lua drop API produced a new shared item ID. |
 | Weather scheduling | A zero-day rain change took effect during the current round. Windy weather applied on the next round and persisted across the reference trace. All five turn transitions matched. The legacy numeric unit-modifier setter and getter were absent from the native API on this build. |
+| Victory and deferred triggers | A human-selected attack on the enemy HQ and a Lua-dispatched lethal attack on the enemy commander each matched five transitions through death, elimination, victory and event completion. The scripted order deferred defeat until end of turn. Empty turns increment the order counter once, as do submitted unit orders. |
+| Four-player free-for-all elimination | All 14 comparisons matched on a native Delistrie Crossing trace, including the opening turn and a chained order and turn transition. The defeated seat was skipped before its troops and HQ were removed. Its production buildings became neutral and regained full health. Death reports, repeated elimination callbacks, and the next player's state matched. |
+| Two-versus-two victory | All eight transitions matched on a native Ripcurrent trace. The default commander-loss trigger eliminated both members of the defeated team. The remaining opponents each received a victory callback, and the game ended with the defeated team's other units still present. |
 | Native random queries | 60 samples matched across five seeds, including negative values. The implementation uses XXH64 and the standard MT19937 initialization from the two words of the digest. |
 | Steam-free runtime | The packaged runtime and two agent matches passed inside a network-disabled filesystem sandbox. |
 
 These are differential observations for the tested actions and positions.
-Combat at higher movement ranges, additional ambush outcomes, visibility after diverse moves,
+Combat at higher movement ranges, additional ambush outcomes, visibility after diverse moves and location-based fog overrides,
 more complicated grooves, further unit class modifiers,
-specialized abilities, automatic weather scheduling, game-ending transitions, transport
+specialized abilities, automatic weather scheduling, custom team objectives, transport
 edge cases and custom triggers require additional comparisons. The adapter
 fails on unknown native gameplay APIs. A successful replay of a limited trace
 only establishes the behavior covered by that trace.
@@ -63,12 +68,30 @@ only establishes the behavior covered by that trace.
 tools/simulate.sh --replay simulation-results/live.jsonl
 ```
 
-A replay reports JSONL records for native queries, orders, turn changes, errors
+A replay reports JSONL records for native queries, orders, the opening turn, turn changes, errors
 and missing stable observations. Each comparison includes the differing field
 paths and expected and actual values. A nonzero exit code indicates a failed or
 incomplete comparison. Use `--limit N` for an intentionally limited diagnostic
 run. The `--oracle-damage` diagnostic uses reference base-damage queries to
 isolate other rules and must be enabled explicitly.
+For a nondefault local income setting, pass the chosen percentage to
+`tools/extract_sim_trace.py --income-percent N`. Replay and AI benchmarks
+read the value from the resulting state. Captures made without the option
+use 100% unless the state already includes a percentage.
+For a trace with order counters, replay can also carry the last scripted order
+of the turn through the next turn boundary. It found a one-count difference on
+the controlled tier-one tornado and skeleton-summoning orders. The controlled
+pickup, tier-two tornado and four-player defeat matched at the next turn.
+
+The standalone snapshot includes the original Lua event queues and last-death
+and last-recruit class metadata. This preserves pending trigger input when an
+agent branches a scripted action. The reference executable does not expose its
+private Lua event queues through debug introspection, so replay reconstructs
+deferred events from the observed scripted orders. The trace also records
+elimination and victory callbacks and the subsequent completed event state.
+Opening-turn replay uses the recorded `schnitty_ai` roster selections. Those
+selections stay in the snapshot's reserved counters and outside the map's
+trigger context.
 
 The generated `.sim-data/manifest.json` records the installation build and
 hashes of the exported files. Use a fresh bundle when the game updates.
@@ -80,11 +103,16 @@ The current calibration contains 224 native observations.
 
 ## Standalone benchmark inputs
 
-`simulator/scenarios.lua` supplies a small original symmetric training fixture.
+`simulator/scenarios.lua` supplies a small original symmetric training fixture
+with skirmish defeat and victory objectives evaluated by the Lua trigger module.
 Use `--state` to initialize from a user's own captured tactical snapshot. The
 snapshot includes the terrain, units, players, weather, turn and native map
 geometry when that observation is available. The benchmark reports matches
-that reach the configured turn limit as censored outcomes.
+that reach the configured turn limit as censored outcomes. Captured matches
+can assign agents to additional seats with `--p3` through `--p8`. Every
+victorious seat earns a win in the benchmark summary. Benchmark seats are
+AI-controlled even when the starting position came from a human match. Native
+replay uses the controller flags recorded in each observation.
 
 The native AI is implemented within the game executable. For agent comparisons,
 the standalone benchmark uses the archived Lua strategy plus the selectable

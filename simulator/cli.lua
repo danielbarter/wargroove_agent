@@ -11,7 +11,8 @@ Usage: tools/simulate.sh [options]
   --data DIR        Rule bundle exported by tools/export_simulation.py (default .sim-data)
   --p1 NAME         Archived agent name or greedy (default vanguard)
   --p2 NAME         Archived agent name or greedy (default greedy)
-  --matches N       Number of games, alternating seats (default 1)
+  --p3 ... --p8     Agents for additional captured player seats (default greedy)
+  --matches N       Number of games, rotating seats (default 1)
   --max-turns N     Round limit, outcomes at limit are censored (default 40)
   --seed N          First scenario seed (defaults to captured seed or 1)
   --state FILE      Start from an exported JSON tactical snapshot
@@ -28,7 +29,8 @@ Usage: tools/simulate.sh [options]
 end
 
 local options={data='.sim-data',p1='vanguard',p2='greedy',matches=1,maxTurns=40,fallback='greedy',fixedSides=false}
-local keys={['--data']='data',['--p1']='p1',['--p2']='p2',['--matches']='matches',['--max-turns']='maxTurns',['--seed']='seed', ['--state']='state',['--trace']='trace',['--fallback']='fallback',['--replay']='replay',['--limit']='limit'}
+local keys={['--data']='data',['--matches']='matches',['--max-turns']='maxTurns',['--seed']='seed', ['--state']='state',['--trace']='trace',['--fallback']='fallback',['--replay']='replay',['--limit']='limit'}
+for seat=1,8 do keys['--p'..seat]='p'..seat end
 local i=1
 while i<=#arg do
     local name=arg[i]
@@ -74,17 +76,31 @@ local function controller(name)
         if options.fallback=='greedy' and not game.done then Policies.greedy(game) end
     end
 end
-local policies={controller(options.p1),controller(options.p2)}
-local results={wins={0,0},censored=0,errors=0,matches=0,actions=0}
+local playerIds={}
+for _,player in ipairs(initial and initial.players or {{id=0},{id=1}}) do
+    playerIds[#playerIds+1]=player.id
+end
+table.sort(playerIds)
+assert(#playerIds>=2 and #playerIds<=8,'Expected two to eight player seats')
+for seat=#playerIds+1,8 do assert(not options['p'..seat],'Agent specified for a seat absent from the initial state') end
+local names,policies,wins={},{},{}
+for seat=1,#playerIds do
+    names[seat]=options['p'..seat] or 'greedy'
+    policies[seat]=controller(names[seat])
+    wins[seat]=0
+end
+local results={wins=wins,censored=0,errors=0,matches=0,actions=0}
 local traceFile=options.trace and assert(io.open(options.trace,'w'))
 local sequence=0
 local function emit(value) print(Json.encode(value)) end
 for match=1,options.matches do
-    local swap=not options.fixedSides and match%2==0
-    local seats=swap and {2,1} or {1,2}
-    local seed=options.seed+math.floor((match-1)/2)
+    local rotation=options.fixedSides and 0 or (match-1)%#playerIds
+    local seats={}
+    for index,id in ipairs(playerIds) do seats[id]=(index-1+rotation)%#playerIds+1 end
+    local seed=options.seed+math.floor((match-1)/#playerIds)
     local state=initial and Util.copy(initial) or Scenarios.training(seed)
     state.seed=seed
+    for _,player in ipairs(state.players) do player.human=false end
     local game
     local started=os.clock()
     local ok,err=pcall(function()
@@ -93,24 +109,35 @@ for match=1,options.matches do
                 sequence=sequence+1
                 traceFile:write(Json.encode({source='headless',sequence=sequence,match=match,event=event,action=action,state=snapshot}),'\n')
             end or nil})
+        if state.captureEvent=='startOfMatch' then game:beginMatch()
+        elseif state.captureEvent=='startOfTurn' then game:checkEvents('startOfTurn') end
+        game:cleanupEliminations()
         while not game.done and game.turn<=options.maxTurns do
-            local seat=game.currentPlayer+1
-            assert(seat==1 or seat==2,'Benchmark CLI currently expects two players (engine accepts arbitrary match states)')
-            policies[seats[seat]](game)
+            policies[assert(seats[game.currentPlayer],'No agent for current player')](game)
             game:finishTurn()
         end
     end)
-    local record={event='match',match=match,seed=seed,player1=swap and options.p2 or options.p1,player2=swap and options.p1 or options.p2,
+    local record={event='match',match=match,seed=seed,
         seconds=os.clock()-started,actions=game and game.actionCount or 0,rejected=game and game.rejected or 0,turn=game and game.turn or 0}
+    for index,id in ipairs(playerIds) do record['player'..index]=names[seats[id]] end
     if not ok then record.status='error'; record.error=tostring(err); results.errors=results.errors+1
     elseif game.done and game.winner~=nil then
-        record.status='complete'; record.winner=game.winner; record.winningAgent=seats[game.winner+1]
-        results.wins[record.winningAgent]=results.wins[record.winningAgent]+1
+        record.status='complete'; record.winner=game.winner; record.winningAgent=seats[game.winner]
+        local winners,winningAgents={},{}
+        for _,id in ipairs(playerIds) do
+            if game.players[id].victorious or id==game.winner then
+                local agent=seats[id]
+                winners[#winners+1]=id
+                winningAgents[#winningAgents+1]=agent
+                results.wins[agent]=results.wins[agent]+1
+            end
+        end
+        if #playerIds>2 then record.winners=winners; record.winningAgents=winningAgents end
     else record.status='censored'; results.censored=results.censored+1 end
     results.matches=results.matches+1; results.actions=results.actions+record.actions
     emit(record)
 end
 if traceFile then traceFile:close() end
-results.event='summary'; results.agents={options.p1,options.p2}; results.gameBuild=rules.raw.build
+results.event='summary'; results.agents=names; results.gameBuild=rules.raw.build
 emit(results)
 if results.errors>0 then os.exit(1) end
