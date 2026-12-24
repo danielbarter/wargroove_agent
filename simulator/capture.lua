@@ -253,6 +253,16 @@ function Capture.init()
         end
     end
     local originalClear=Wargroove.clearCaches
+    -- A suspended scripted verb can leave a report pending until the next
+    -- engine command. Identify the callback initiating that cache refresh.
+    local nextEvent
+    local originalCheck=Wargroove.checkTriggers
+    Wargroove.checkTriggers=function(state)
+        nextEvent=state
+        local result=originalCheck(state)
+        nextEvent=nil
+        return result
+    end
     local originalWeather=Wargroove.setWeather
     Wargroove.setWeather=function(weather,daysAhead)
         local result=originalWeather(weather,daysAhead)
@@ -299,12 +309,15 @@ function Capture.init()
         return result
     end
     Wargroove.clearCaches=function(...)
+        local boundary=nextEvent
+        nextEvent=nil
         local result=originalClear(...)
         if pending then
             local action=pending; pending=nil
             emit('before',action)
             lastReported=nil
         elseif lastReported then
+            lastReported.cacheRefreshEvent=boundary
             emit('settled',lastReported)
             lastReported=nil
         end

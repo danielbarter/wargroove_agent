@@ -86,6 +86,7 @@ def collect_rules(root):
     terrain_fields = ('id', 'defenceBonus', 'movementCost', 'movementGroupType', 'sightBonus',
                       'visionBlocking', 'fowCover', 'cantStop', 'biomeMovementCosts')
     terrains = {t['id']: {k: t[k] for k in terrain_fields if k in t} for t in read(config / 'terrains.yaml')['terrains']}
+    weather_ids = {w['id']: True for w in read(config / 'weather.yaml')['weather']}
     grooves = {g['id']: {k: g[k] for k in ('id', 'grooveCostTier1', 'grooveCostTier2', 'verb') if k in g}
                for g in read(config / 'grooves.yaml')['grooves']}
     verbs = {v['id']: {k: v[k] for k in ('id', 'scriptName', 'preExecute', 'targetted', 'directTarget', 'isBasicAttack', 'hasResourceCost') if k in v}
@@ -106,7 +107,7 @@ def collect_rules(root):
                   for row in reader if row and row[0].strip()}
     return {'build': game_build(root), 'classes': classes, 'weapons': weapons, 'terrains': terrains,
             'grooves': grooves, 'verbs': verbs, 'charge': charge, 'damage': damage, 'modifiers': modifiers,
-            'items': items}
+            'items': items, 'weatherIds': weather_ids}
 
 
 def calibrate_modifiers(rules, trace_paths):

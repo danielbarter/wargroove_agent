@@ -737,7 +737,7 @@ function Game:prepareAction(action,choose)
     error('Unfinished verb preparation')
 end
 
-function Game:apply(action,observeSettled,internal)
+function Game:apply(action,observeSettled,internal,observeReport)
     local validated,reason=self:validate(action,internal)
     if not validated then self.rejected=self.rejected+1; return false,reason end
     local ambush=self:ambushOrder(action,validated)
@@ -784,9 +784,19 @@ function Game:apply(action,observeSettled,internal)
         end
     end
     if self.units[id] then W.clearCaches() end
-    validated.verb:executeEntry(id,action.verb,validated.targetPos,action.param or '',validated.path,usesTurn,false)
+    -- Script dispatch commits on the first ordinary suspension. An immediate
+    -- native cutscene takes control before that command reaches the queue.
+    -- Synchronous and player-selected verbs report usage before submission.
+    local previousEntry=self.scriptEntry
+    local entry=action.scripted and {} or nil
+    self.scriptEntry=entry
+    local suspended=validated.verb:executeEntry(id,action.verb,validated.targetPos,action.param or '',validated.path,usesTurn,false)
+    self.scriptEntry=previousEntry
+    local delayed=entry and suspended
+    if delayed and not entry.cinematic then self.orderId=self.orderId+1 end
     self.loader.scheduler.drain()
-    self.orderId=self.orderId+1
+    if observeReport then observeReport(self.orderId) end
+    if not delayed then self.orderId=self.orderId+1 end
     self:processDeaths()
     for _,unit in pairs(self.units) do unit.startPos=Util.position(unit.pos) end
     W.clearCaches()
@@ -916,11 +926,15 @@ function Game:legalActions(choose,allowedVerbs)
     return result
 end
 
+function Game:submitEndTurn()
+    if not self.done then self.orderId=self.orderId+1 end
+end
+
 function Game:finishTurn(orderAlreadyCounted,observeStart)
     if self.done then return end
     -- The native end-of-turn callback observes the submitted turn order's ID.
     -- Replay can start at that callback with the increment already recorded.
-    if not orderAlreadyCounted then self.orderId=self.orderId+1 end
+    if not orderAlreadyCounted then self:submitEndTurn() end
     if self.trace then self.trace('endOfTurn',nil,self:snapshot(true)) end
     local W=self.Wargroove
     for _, id in ipairs(Util.sortedKeys(self.units)) do

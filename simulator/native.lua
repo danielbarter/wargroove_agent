@@ -218,7 +218,7 @@ local function create(game)
     -- Presentation and analytics are outside the observable tactical state.
     local inert = {'playMapSound','playPositionlessSound','spawnMapAnimation','spawnPaletteSwappedMapAnimation',
         'playUnitAnimation','playUnitAnimationOnce','playUnitDeathAnimation','playItemAnimationOnce','trackCameraTo',
-        'lockTrackCamera','unlockTrackCamera','setFacingOverride','unsetFacingOverride','playGrooveCutscene',
+        'lockTrackCamera','unlockTrackCamera','setFacingOverride','unsetFacingOverride',
         'playGrooveEffect','setIsUsingGroove','setIsUsingItem','playPositionlessCutsceneSFX','playCutsceneSFX',
         'displayBuffVisualEffect','displayBuffVisualEffectAtPosition','clearBuffVisualEffect','setBuffVisualEffectsOwner',
         'playBuffVisualEffectSequence','playBuffVisualEffectSequenceOnce','refreshObstacles','notifyEvent',
@@ -227,6 +227,9 @@ local function create(game)
         'setShadowVisible','unsetShadowVisible','screenshake','showMessage','showMapUI','setThreatMap',
         'moveUnitToOverride','deleteUnitEffect','deleteUnitEffectByAnimation'}
     for _, name in ipairs(inert) do api[name]=function() end end
+    api.playGrooveCutscene=function()
+        if game.scriptEntry then game.scriptEntry.cinematic=true end
+    end
     -- Animation effects have their own handles. The installed scripts commit
     -- displacement to the actual unit position with updateUnit or post-update.
     local nextEffectId=1

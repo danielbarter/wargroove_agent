@@ -84,6 +84,13 @@ The benchmark rotates agents through the seats with the same seed in each
 rotation. For a captured four-player position, use `--state FILE` and
 `--p3 NAME --p4 NAME` to assign the additional seats. Extra seats default to
 `greedy`.
+
+Use `--weather sandstorm --income-percent 60` to run benchmarks with those
+local match settings. These options change the initial weather and future
+income payments. Captured balances and scripted forecasts stay in effect.
+The weather option uses IDs from the local rule export. Refresh an older
+bundle before selecting a preset.
+
 It prints JSONL match outcomes and a summary. Matches that reach the round
 limit are counted separately. Use `--trace FILE` to save tactical states and
 actions, `--state FILE` to start from a captured position, and `--fallback none`

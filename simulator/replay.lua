@@ -101,7 +101,7 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
         recordIndices[record]=#records
     end
     local counts={event='summary',comparisons=0,matching=0,mismatching=0,errors=0,differences=0,weaponMismatches=0,
-        skipped=0,orders=0,turnTransitions=0,orderTurnTransitions=0,deathTransitions=0,eventTransitions=0,queryChecks=0,queryMismatches=0}
+        skipped=0,orders=0,turnTransitions=0,orderTurnTransitions=0,deathTransitions=0,eventTransitions=0,reportChecks=0,queryChecks=0,queryMismatches=0}
     local reconstructedEvents={}
     local function isDeath(record)
         if not record or record.event~='before' or not record.action then return false end
@@ -162,9 +162,24 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
                 end
             end
             local directChecks=0
-            local equipment,fogProbe
+            local equipment,fogProbe,weatherProbe
             for _,query in ipairs(record.nativeQueries or {}) do
-                if query.case=='fogRefresh' then
+                if query.case=='setWeather' and query.before then
+                    weatherProbe=weatherProbe or Game.new(rules,s)
+                    local function checkWeather(field)
+                        local value=weatherProbe.Wargroove.getCurrentWeather()
+                        directChecks=directChecks+1
+                        if value~=query[field] then
+                            differences[#differences+1]={path='weather.'..query.weather..'.'..field,expected=query[field],actual=value}
+                        end
+                    end
+                    checkWeather('before')
+                    weatherProbe.Wargroove.setWeather(query.weather,query.daysAhead)
+                    checkWeather('immediate')
+                    weatherProbe.loader.scheduler.run(weatherProbe.Wargroove.waitFrame)
+                    weatherProbe.loader.scheduler.drain()
+                    checkWeather('afterFrame')
+                elseif query.case=='fogRefresh' then
                     local phase=query.phase
                     if phase=='beforeSpawn' then
                         fogProbe=Game.new(rules,s)
@@ -313,14 +328,23 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
             counts.weaponMismatches=counts.weaponMismatches+count
             outcome.weaponMismatches=count
             if count>0 then outcome.weaponExamples=examples end
-            local settled,preEvent
+            local settled,preEvent,reportedOrderId
             if applyOrder then
                 local actor=assert(game.units[action.unitId])
                 action.pos=action.pos or actor.pos
                 local observeSettled=kind=='order' and function(snapshot) preEvent=snapshot end or nil
-                local applied,reason=game:apply(action.requestedOrder or action,observeSettled,action.verb=='ambushed')
+                if action.frameInsteadOfCutscene then
+                    game.Wargroove.playGrooveCutscene=game.Wargroove.waitFrame
+                end
+                local applied,reason=game:apply(action.requestedOrder or action,observeSettled,action.verb=='ambushed',
+                    function(orderId) reportedOrderId=orderId end)
                 assert(applied,'Observed order was rejected: '..tostring(reason))
                 if after.event=='settled' or after.event=='endOfUnitTurn' then settled=preEvent end
+                if after.event=='settled' and after.action and after.action.cacheRefreshEvent=='endOfTurn' then
+                    game:submitEndTurn()
+                    settled=game:snapshot(true)
+                    outcome.observationPhase='endOfTurn'
+                end
                 if kind=='orderTurn' then game:finishTurn(false,function(snapshot) settled=snapshot end) end
             elseif kind=='death' then
                 game:processDeaths()
@@ -341,6 +365,15 @@ function Replay.run(dataDirectory,tracePath,limit,oracleDamage)
                 settled=result.snapshot
             end
             local differences=compare(expected,settled or game:snapshot(true))
+            if kind=='order' and before.source~='headless' then
+                local reported=records[recordIndices[before]+1]
+                if reported.event=='after' and before.state.orderId~=nil and reported.state.orderId~=nil then
+                    counts.reportChecks=counts.reportChecks+1
+                    if reported.state.orderId~=reportedOrderId then
+                        differences[#differences+1]={path='reportVerbUsed.orderId',expected=reported.state.orderId,actual=reportedOrderId}
+                    end
+                end
+            end
             if kind=='order' or kind=='death' or kind=='cleanup' then
                 postEvents=(preEvent or game:snapshot()).pendingEvents
                 local reports={}

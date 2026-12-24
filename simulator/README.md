@@ -45,9 +45,9 @@ are local generated inputs and are excluded from the repository.
 | Controlled native probes | A lethal infantry attack, its automatic death verb and ranged combat against an air unit matched. |
 | Controlled healing, summoning and reinforcement | Both Mercia groove tiers, Valder's spawning and skeleton buff, and reinforcement matched the captured tactical changes. Three orders still differ by one in the native order counter. The latter is compared explicitly by replay. |
 | Manual tier-two grooves | Human-selected tier-two healing, summoning and the intervening turn transition matched every compared field, including the order counter. |
-| Controlled tornado displacement | Tier-one teleportation matched all compared fields. Both tier-two cases matched the unit, health, destination, collision damage and turn updates. Scripted tier-two calls each differ by one in the order counter. The neutral structure beside the collision site retained its full health in the native game. |
+| Controlled tornado displacement | All 10 comparisons matched across tier one, tier two and a tier-two collision, including three verb reports and three transitions to the next turn. The neutral structure beside the collision site retained its full health in the native game. |
 | Equipment and consumables | 40 item definitions were queried. Seventy direct equipment query comparisons matched, including stacked class modifiers, passive and weapon damage, counterattack restrictions and ranged damage reduction. The pickup actions matched tactical state changes and damage queries. A scripted equipment pickup followed by a delayed end-turn command also matched the next-turn state and order counter. Its first cache-clear snapshot occurs after the turn order was submitted. The native engine rejected a forced ordinary drop order, and the human action menu offered only attack and wait. The direct Lua drop API produced a new shared item ID. |
-| Weather scheduling | A zero-day rain change took effect during the current round. Windy weather applied on the next round and persisted across the reference trace. All five turn transitions matched. The legacy numeric unit-modifier setter and getter were absent from the native API on this build. |
+| Local weather and scripted forecasts | A fixed sandstorm lasted through three seat changes. In a second match, all 12 immediate and next-frame weather queries and six transitions matched. A day-zero change to ash took effect immediately. Snow replaced tomorrow's wind forecast, and rain still arrived on the following day. The earlier rain-to-wind trace also matched all five turn transitions. |
 | Victory and deferred triggers | A human-selected attack on the enemy HQ and a Lua-dispatched lethal attack on the enemy commander each matched five transitions through death, elimination, victory and event completion. The scripted order deferred defeat until end of turn. Empty turns increment the order counter once, as do submitted unit orders. |
 | Four-player free-for-all elimination | All 14 comparisons matched on a native Delistrie Crossing trace, including the opening turn and a chained order and turn transition. The defeated seat was skipped before its troops and HQ were removed. Its production buildings became neutral and regained full health. Death reports, repeated elimination callbacks, and the next player's state matched. |
 | Two-versus-two victory | All eight transitions matched on a native Ripcurrent trace. The default commander-loss trigger eliminated both members of the defeated team. The remaining opponents each received a victory callback, and the game ended with the defeated team's other units still present. |
@@ -57,7 +57,7 @@ are local generated inputs and are excluded from the repository.
 These are differential observations for the tested actions and positions.
 Combat at higher movement ranges, additional ambush outcomes, visibility after diverse moves and location-based fog overrides,
 more complicated grooves, further unit class modifiers,
-specialized abilities, automatic weather scheduling, custom team objectives, transport
+specialized abilities, automatic weather in campaign modes, custom team objectives, transport
 edge cases and custom triggers require additional comparisons. The adapter
 fails on unknown native gameplay APIs. A successful replay of a limited trace
 only establishes the behavior covered by that trace.
@@ -78,10 +78,13 @@ For a nondefault local income setting, pass the chosen percentage to
 `tools/extract_sim_trace.py --income-percent N`. Replay and AI benchmarks
 read the value from the resulting state. Captures made without the option
 use 100% unless the state already includes a percentage.
-For a trace with order counters, replay can also carry the last scripted order
-of the turn through the next turn boundary. It found a one-count difference on
-the controlled tier-one tornado and skeleton-summoning orders. The controlled
-pickup, tier-two tornado and four-player defeat matched at the next turn.
+Replay checks the order counter when the game reports a verb and again when
+the Lua cache refreshes. The summary counts the first checks in `reportChecks`.
+For scripted orders, replay also checks the transition to the next turn.
+When the first cache refresh occurs in the end-turn callback, the game has
+already counted the end-turn command. Older traces lack the `cacheRefreshEvent`
+field and can show a one-count difference at that point. Recapture those
+orders with tracing enabled to identify the callback.
 
 The standalone snapshot includes the original Lua event queues and last-death
 and last-recruit class metadata. This preserves pending trigger input when an
@@ -113,6 +116,11 @@ can assign agents to additional seats with `--p3` through `--p8`. Every
 victorious seat earns a win in the benchmark summary. Benchmark seats are
 AI-controlled even when the starting position came from a human match. Native
 replay uses the controller flags recorded in each observation.
+
+`--weather ID` selects the initial weather from the installed build's exported
+weather IDs. `--income-percent N` sets the percentage for future payments. Both
+options apply to benchmarks and appear in the per-match JSONL record. Existing
+weather changes scheduled by a map still take effect on their scheduled round.
 
 The native AI is implemented within the game executable. For agent comparisons,
 the standalone benchmark uses the archived Lua strategy plus the selectable

@@ -53,6 +53,8 @@ def extract(log, output, snapshot, catalog_path=None, income_percent=None):
             pending_ambush = json.loads(line.partition('SCHNITTY_PROBE_AMBUSH ')[2])
         if 'SCHNITTY_PROBE_START ' in line:
             pending_script = {}
+        if 'SCHNITTY_CLOCK_CONTROL frameOnly' in line and match_records and match_records[-1]['event'] == 'before':
+            match_records[-1]['action']['frameInsteadOfCutscene'] = True
         ai_order = re.search(r'\[Strong AI\] (\S+) unit=(\d+) to=', line)
         if ai_order:
             pending_script = {'verb': ai_order.group(1), 'unitId': int(ai_order.group(2))}
@@ -73,6 +75,10 @@ def extract(log, output, snapshot, catalog_path=None, income_percent=None):
                 record['state']['geometry'] = geometry
         if 'SCHNITTY_TRACE ' in line:
             record = json.loads(line.partition('SCHNITTY_TRACE ')[2])
+            sequence = record.get('sequence')
+            previous = match_records[-1].get('sequence') if match_records else None
+            if isinstance(previous, int) and isinstance(sequence, int) and sequence != previous + 1:
+                errors.append(f"Trace sequence jumped from {previous} to {sequence} at {record['event']}")
             state = record['state']
             if income_percent is not None:
                 state['incomePercent'] = income_percent

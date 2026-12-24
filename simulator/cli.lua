@@ -15,6 +15,8 @@ Usage: tools/simulate.sh [options]
   --matches N       Number of games, rotating seats (default 1)
   --max-turns N     Round limit, outcomes at limit are censored (default 40)
   --seed N          First scenario seed (defaults to captured seed or 1)
+  --weather ID      Initial benchmark weather, with scheduled changes preserved
+  --income-percent N Benchmark income percentage for future payments (default 100)
   --state FILE      Start from an exported JSON tactical snapshot
   --replay FILE     Compare recorded game actions against predicted state updates
   --self-test       Run the standalone transition regression checks
@@ -30,6 +32,8 @@ end
 
 local options={data='.sim-data',p1='vanguard',p2='greedy',matches=1,maxTurns=40,fallback='greedy',fixedSides=false}
 local keys={['--data']='data',['--matches']='matches',['--max-turns']='maxTurns',['--seed']='seed', ['--state']='state',['--trace']='trace',['--fallback']='fallback',['--replay']='replay',['--limit']='limit'}
+keys['--weather']='weather'
+keys['--income-percent']='incomePercent'
 for seat=1,8 do keys['--p'..seat]='p'..seat end
 local i=1
 while i<=#arg do
@@ -56,11 +60,22 @@ end
 assert(options.fallback=='none' or options.fallback=='greedy','Invalid --fallback')
 if options.selfTest then require('simulator.test').run(options.data); os.exit(0) end
 if options.replay then
+    assert(not options.weather and not options.incomePercent,'Benchmark overrides cannot change replay observations')
     local counts=require('simulator.replay').run(options.data,options.replay,tonumber(options.limit),options.oracleDamage)
     os.exit(counts.comparisons+counts.queryChecks>0 and counts.errors==0 and counts.mismatching==0 and counts.weaponMismatches==0
         and counts.queryMismatches==0 and counts.skipped==0 and 0 or 1)
 end
 local rules=Rules.load(options.data)
+if options.weather then
+    options.weather=options.weather:lower()
+    assert(rules.raw.weatherIds,'Export a current rule bundle to select benchmark weather')
+    assert(rules.raw.weatherIds[options.weather],'Unknown weather ID: '..options.weather)
+end
+if options.incomePercent then
+    local percent=tonumber(options.incomePercent)
+    assert(percent and percent>=0 and percent%1==0,'Income percentage must be a nonnegative integer')
+    options.incomePercent=percent
+end
 local function readJson(path)
     local file=assert(io.open(path,'r')); local content=file:read('*a'); file:close(); return Json.decode(content)
 end
@@ -100,6 +115,8 @@ for match=1,options.matches do
     local seed=options.seed+math.floor((match-1)/#playerIds)
     local state=initial and Util.copy(initial) or Scenarios.training(seed)
     state.seed=seed
+    state.weather=options.weather or state.weather
+    state.incomePercent=options.incomePercent or state.incomePercent
     for _,player in ipairs(state.players) do player.human=false end
     local game
     local started=os.clock()
@@ -117,7 +134,7 @@ for match=1,options.matches do
             game:finishTurn()
         end
     end)
-    local record={event='match',match=match,seed=seed,
+    local record={event='match',match=match,seed=seed,initialWeather=state.weather or 'sunny',incomePercent=state.incomePercent or 100,
         seconds=os.clock()-started,actions=game and game.actionCount or 0,rejected=game and game.rejected or 0,turn=game and game.turn or 0}
     for index,id in ipairs(playerIds) do record['player'..index]=names[seats[id]] end
     if not ok then record.status='error'; record.error=tostring(err); results.errors=results.errors+1

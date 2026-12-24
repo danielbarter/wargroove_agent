@@ -454,16 +454,89 @@ local function teamCombat(player)
     end
     error('No opposing commander for team probe')
 end
+local function weatherSequence()
+    for _,change in ipairs({{'windy',1},{'rain',2},{'snow',1},{'ash',0}}) do
+        local before=Wargroove.getCurrentWeather()
+        Wargroove.setWeather(change[1],change[2])
+        local immediate=Wargroove.getCurrentWeather()
+        Wargroove.waitFrame()
+        print('SCHNITTY_NATIVE_QUERY '..Json.encode({case='setWeather',success=true,weather=change[1],daysAhead=change[2],
+            before=before,immediate=immediate,afterFrame=Wargroove.getCurrentWeather()}))
+    end
+end
+
+local function traceOrderClock()
+    local scheduler=require 'wargroove/resumable'
+    local frame,lastOrder=0,nil
+    local reported=false
+    local function mark(stage)
+        local orderId=Wargroove.getOrderId()
+        print('SCHNITTY_ORDER_PHASE '..Json.encode({stage=stage,orderId=orderId,frame=frame,
+            round=Wargroove.getTurnNumber(),seat=Wargroove.getCurrentPlayerId(),script=Wargroove.isExecutingScript()}))
+        lastOrder=orderId
+    end
+    local resume=scheduler.resumeExecution
+    scheduler.resumeExecution=function(time)
+        frame=frame+1
+        if lastOrder~=Wargroove.getOrderId() then mark('resume') end
+        local suspended=resume(time)
+        if not suspended then mark('completed') end
+        if not suspended and reported then
+            reported=false
+            print('SCHNITTY_OBSERVATION_PHASE coroutineComplete')
+            Wargroove.clearCaches()
+        end
+        return suspended
+    end
+    for _,name in ipairs({'unitAction','reportVerbUsed','doLuaDeathCheck'}) do
+        local original=Wargroove[name]
+        Wargroove[name]=function(...)
+            mark(name..'.enter')
+            local result=table.pack(original(...))
+            mark(name..'.exit')
+            if name=='reportVerbUsed' then reported=true end
+            return table.unpack(result,1,result.n)
+        end
+    end
+    local onEvent=Events.doCheckEvents
+    Events.doCheckEvents=function(event)
+        mark(event..'.begin')
+        local result=onEvent(event)
+        mark(event..'.complete')
+        return result
+    end
+end
+
+local function clockWithoutScene(player)
+    -- Isolate the first suspension by yielding a frame at the cutscene call.
+    local original=Wargroove.playGrooveCutscene
+    Wargroove.playGrooveCutscene=function(...)
+        Wargroove.playGrooveCutscene=original
+        print('SCHNITTY_CLOCK_CONTROL frameOnly')
+        Wargroove.waitFrame()
+    end
+    mercia(player,1)
+end
+
+local function clockWait(player)
+    local source=findPair('soldier','soldier',1)
+    local id=spawn(player,'soldier',source,100)
+    action('stationary wait',id,'wait',source,nil)
+end
+
 local cases=({displacement=displacementCases,manual={prepareCommander,prepareCommander},
     queries={querySetup,queryTurn,queryTurn,queryTurn,queryTurn,queryTurn},
     fog_refresh={fogRefresh},
     income={incomeModifiers,incomeModifiers},
+    weather={weatherSequence},
+    order_clock={function(player) mercia(player,1) end,function(player) mercia(player,2) end,clockWithoutScene,clockWait},
     items={itemPickup,itemConsume,itemDrop},victory={function(player) terminalCombat(player,'commander') end},
     victory_hq={function(player) terminalCombat(player,'hq') end},
     victory_team={teamCombat,teamCombat},
     victory_script={function(player) terminalCombat(player,'commander') end}})[suite] or basicCases
 
 function Probe.init()
+    if suite=='order_clock' then traceOrderClock() end
     local original=Events.doCheckEvents
     local probeTeam
     Events.doCheckEvents=function(state)

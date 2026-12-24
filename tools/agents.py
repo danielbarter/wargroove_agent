@@ -152,7 +152,7 @@ def stage(destination, names):
         shutil.copyfile(REPO / 'simulator/json.lua', lua / 'schnitty_ai/sim_json.lua')
         shutil.copyfile(REPO / 'simulator/event_state.lua', lua / 'schnitty_ai/sim_event_state.lua')
         probe_suite = os.environ.get('SCHNITTY_PROBE')
-        if probe_suite in ('1', 'displacement', 'manual', 'queries', 'items', 'fog_refresh', 'income',
+        if probe_suite in ('1', 'displacement', 'manual', 'queries', 'items', 'fog_refresh', 'income', 'weather', 'order_clock',
                            'victory', 'victory_hq', 'victory_script', 'victory_team'):
             shutil.copyfile(REPO / 'simulator/probe.lua', lua / 'initialized/simulator_probe.lua')
             (lua / 'schnitty_ai/sim_probe_suite.lua').write_text('return ' + lua_literal(probe_suite) + '\n')

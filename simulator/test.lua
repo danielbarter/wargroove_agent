@@ -245,6 +245,32 @@ function Test.run(data)
     equal(healing.units[3].health,75,'Groove allied healing')
     equal(healing.units[1].grooveCharge,0,'Groove charge consumed')
     equal(healing.units[3].attackerId,-1,'Healing preserves native attribution')
+    equal(healing.orderId,0,'Manual groove commits one order after execution')
+    local function scriptClock(charge,frameOnly)
+        local state=Util.copy(healState)
+        state.units[1].grooveCharge=charge
+        local game=Game.new(rules,state)
+        if frameOnly then game.Wargroove.playGrooveCutscene=game.Wargroove.waitFrame end
+        local reported,settled
+        assert(game:apply({unitId=1,verb='groove_heal_aura',pos={x=1,y=1},targetPos={x=1,y=1},scripted=true},
+            function(snapshot) settled=snapshot.orderId end,false,function(order) reported=order end))
+        game:finishTurn()
+        return reported,settled,game.orderId
+    end
+    local charges=rules:groove('heal_aura').grooveCost
+    local reported,settled,nextRound=scriptClock(charges[1],false)
+    equal(reported,-1,'An immediate scripted cutscene retains the caller order through verb reporting')
+    equal(settled,-1,'An immediate scripted cutscene preserves the parent counter at coroutine completion')
+    equal(nextRound,0,'Turn submission advances the counter after a scripted cutscene')
+    reported,settled,nextRound=scriptClock(charges[2],false)
+    equal(reported,0,'A suspended charge-up commits before verb reporting')
+    equal(settled,0,'A later cutscene keeps the charge-up order ID')
+    equal(nextRound,1,'Charge-up and end-turn commands each advance the counter')
+    equal(scriptClock(charges[1],true),0,'Replacing the initial cutscene with a frame advances the same verb on resume')
+    local idle=Game.new(rules,fixture(false))
+    assert(idle:apply({unitId=3,verb='wait',pos=idle.units[3].pos,scripted=true},nil,false,function(order) reported=order end))
+    equal(reported,-1,'Synchronous scripted wait reports before committing')
+    equal(idle.orderId,0,'Synchronous scripted wait commits once')
     local summonState=fixture(false)
     summonState.units[1].unitClassId='commander_valder'
     summonState.units[1].grooveCharge=rules:groove('raise_dead').grooveCost[2]
@@ -463,6 +489,24 @@ function Test.run(data)
     equal(weather.weather,'rain','Weather remains fixed between players on the same day')
     weather:finishTurn()
     equal(weather.weather,'windy','Scheduled weather takes effect on the next round')
+    local forecast=Game.new(rules,fixture(false))
+    local W=forecast.Wargroove
+    W.setWeather('windy',1)
+    W.setWeather('rain',2)
+    W.setWeather('snow',1)
+    equal(W.getCurrentWeather(),'sunny','Future weather changes preserve the present weather')
+    W.setWeather('ash',0)
+    equal(W.getCurrentWeather(),'ash','Immediate weather changes are visible to the calling Lua script')
+    forecast:finishTurn()
+    equal(forecast.weather,'ash','Immediate weather covers the remaining seat in the round')
+    forecast:finishTurn()
+    equal(forecast.weather,'snow','Last request for a future day replaces the previous one')
+    local later=Game.new(rules,Json.decode(Json.encode(forecast:snapshot())))
+    later:finishTurn()
+    equal(later.weather,'snow','Restored weather stays fixed while seats rotate')
+    later:finishTurn()
+    equal(later.weather,'rain','A later scheduled day survives an earlier replacement and save')
+    equal(next(later.weatherSchedule),nil,'Consumed forecasts leave the saved queue')
     if rules.raw.items then
         local itemGame=Game.new(rules,fixture(false))
         local dropPos={x=1,y=4}
